@@ -98,8 +98,13 @@ def _iso(t: datetime) -> str:
 
 def _cost(key: str, start: datetime, end: datetime) -> float:
     """这段时间的花费（美元，抵扣额度之前的金额，正好是额度被用掉的部分）。"""
-    data = _get("cost", key, [("starting_at", _iso(start)), ("ending_at", _iso(end))]).get("data", [])
-    return sum(float(row["cost"]["amount"]) for row in data) / 100
+    total = 0.0
+    while start < end:  # 接口一次最多查 31 天，超过就 HTTP 400，所以按 30 天一段分开查再相加
+        stop = min(start + timedelta(days=30), end)
+        data = _get("cost", key, [("starting_at", _iso(start)), ("ending_at", _iso(stop))]).get("data", [])
+        total += sum(float(row["cost"]["amount"]) for row in data)
+        start = stop
+    return total / 100
 
 
 def _date(v) -> date:
@@ -139,7 +144,11 @@ def api_usage(key: str | None = None, credit: dict | None = None) -> dict:
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             return {"error": "Admin API key 无效或没有权限（需要组织账号的 sk-ant-admin 密钥）", "auth": True}
-        return {"error": f"读取 API 用量失败：HTTP {e.code}"}
+        try:  # 把接口给的原因也带上，下次一眼能看出是什么问题
+            detail = json.loads(e.read().decode("utf-8", "replace"))["error"]["message"]
+        except Exception:
+            detail = ""
+        return {"error": f"读取 API 用量失败：HTTP {e.code} {detail[:120]}".rstrip()}
     except Exception as e:
         return {"error": f"读取 API 用量失败：{e}"}
 

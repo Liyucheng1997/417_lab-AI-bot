@@ -1,10 +1,11 @@
 """随手记：在面板里写笔记 / 感想，直接发到 liyucheng.me 的博客。
 
-和网站后台 blog/write.html 用同一套接口、同一份数据（服务器上的 posts.json，GitHub 由服务器备份）：
-  GET  /api/blog/posts                 全部文章
-  PUT  /api/blog/posts {posts,message} 头 X-Blog-Pin
-  POST /api/blog/login                 头 X-Blog-Pin，校验数字密码
-服务器只有「整份读 / 整份写」，所以全量列表只留在这里（内存缓存），网页每次只拿最近几条。
+和网站后台 blog/write.html 用同一套接口、同一份数据（服务器上的 posts.json）：
+  GET    /api/blog/posts?limit=5&offset=0   最近几篇（服务器排好序，按日期时间倒序），返回 {posts, total}
+  POST   /api/blog/post {post}              发布一篇，或按 id 保存修改，头 X-Blog-Pin
+  DELETE /api/blog/post?id=xxx              删除一篇，头 X-Blog-Pin
+  POST   /api/blog/login                    头 X-Blog-Pin，校验数字密码
+每次只传要用的那几篇 / 那一篇，合并由服务器做，这里不留全量列表。
 数字密码存在 Windows 凭据管理器；草稿存在 data/note_draft.json，写到一半收起面板也不会丢。
 """
 from __future__ import annotations
@@ -13,6 +14,7 @@ import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 
@@ -25,7 +27,6 @@ CATS_PATH = DATA_DIR / "blog_cats.json"  # 上次从网站拿到的分类，断�
 # 分类以网站上的 blog/cats.json 为准（网站加了标签，Bot 下次启动自动跟上）；拿不到时先用上次存的，再不行用这份
 CATS = {"think": "个人思考", "read": "读书笔记", "research": "科研心得", "learn": "学习方法", "lang": "语言学习",
         "film": "观影感受"}
-CACHE_S = 120  # 两分钟内再打开直接用缓存（别处写了的话点刷新）
 
 
 def _parse_cats(d) -> dict:
@@ -115,9 +116,7 @@ def _base36(n: int) -> str:
 
 class Blog:
     def __init__(self):
-        self._posts: list | None = None  # 服务器上的原始顺序（新的在前）
-        self._at = 0.0
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # 写操作一次一个
         self.cats = _saved_cats() or dict(CATS)
         self._cats_ready = threading.Event()
         threading.Thread(target=self._load_cats, daemon=True, name="blog-cats").start()
@@ -157,30 +156,26 @@ class Blog:
         _clear_pin()
 
     # ---------------- 读
-    def _fetch(self) -> list:
-        d = _request("GET", f"/api/blog/posts?t={int(time.time() * 1000)}")
-        posts = d.get("posts") if isinstance(d, dict) else None
-        if not isinstance(posts, list):
-            raise BlogError("服务器返回的数据不对")
-        self._posts, self._at = posts, time.monotonic()
-        return posts
-
     def recent(self, offset: int = 0, limit: int = 5, refresh: bool = False) -> dict:
-        """最近的几条（按日期时间倒序）。只把这一页发给网页。"""
+        """最近的几条（按日期时间倒序），只向服务器要这一页。refresh 留着兼容网页的调用，每次都是现取的。"""
+        offset, limit = max(0, int(offset)), max(1, min(50, int(limit)))
         try:
-            with self._lock:
-                if refresh or self._posts is None or time.monotonic() - self._at > CACHE_S:
-                    self._fetch()
-                rows = sorted(self._posts, key=_key, reverse=True)
+            d = _request("GET", f"/api/blog/posts?limit={limit}&offset={offset}&t={int(time.time() * 1000)}")
         except BlogError as e:
             return {"ok": False, "error": str(e)}
-        offset, limit = max(0, int(offset)), max(1, min(50, int(limit)))
-        page = rows[offset:offset + limit]
-        return {"ok": True, "posts": page, "total": len(rows), "more": offset + len(page) < len(rows)}
+        page = d.get("posts") if isinstance(d, dict) else None
+        if not isinstance(page, list):
+            return {"ok": False, "error": "服务器返回的数据不对"}
+        if "total" not in d:  # 服务器还是旧版：给的是整份，自己排序切页
+            rows = sorted(page, key=_key, reverse=True)
+            page, total = rows[offset:offset + limit], len(rows)
+        else:
+            total = int(d["total"])
+        return {"ok": True, "posts": page, "total": total, "more": offset + len(page) < total}
 
     # ---------------- 写
     def save(self, post: dict) -> dict:
-        """发布新笔记，或保存修改（post 里带 id）。先取最新一份再改，免得盖掉网站上刚写的。"""
+        """发布新笔记，或保存修改（post 里带 id）。只传这一篇，服务器按 id 合并。"""
         pin = get_pin()
         if not pin:
             return {"ok": False, "error": "先输入数字密码", "auth": True}
@@ -197,21 +192,12 @@ class Blog:
             "title": str(post.get("title") or "").strip(),
             "text": text,
         }
-        label = item["title"] or text[:20]
         try:
             with self._lock:
-                posts = list(self._fetch())
-                i = next((n for n, p in enumerate(posts) if pid and p.get("id") == pid), -1)
-                if i >= 0:
-                    posts[i] = item
-                else:
-                    posts.insert(0, item)
-                _request("PUT", "/api/blog/posts", pin=pin,
-                         body={"posts": posts, "message": f"blog: {'更新' if i >= 0 else '发布'}「{label}」（Bot）"})
-                self._posts, self._at = posts, time.monotonic()
+                d = _request("POST", "/api/blog/post", pin=pin, body={"post": item})
         except BlogError as e:
             return {"ok": False, "error": str(e), "auth": e.auth}
-        return {"ok": True, "post": item, "updated": i >= 0}
+        return {"ok": True, "post": d.get("post") or item, "updated": bool(d.get("updated"))}
 
     def delete(self, pid: str) -> dict:
         pin = get_pin()
@@ -219,14 +205,7 @@ class Blog:
             return {"ok": False, "error": "先输入数字密码", "auth": True}
         try:
             with self._lock:
-                posts = self._fetch()
-                gone = next((p for p in posts if p.get("id") == pid), None)
-                if not gone:
-                    return {"ok": True}
-                kept = [p for p in posts if p.get("id") != pid]
-                label = gone.get("title") or str(gone.get("text", ""))[:20]
-                _request("PUT", "/api/blog/posts", pin=pin, body={"posts": kept, "message": f"blog: 删除「{label}」（Bot）"})
-                self._posts, self._at = kept, time.monotonic()
+                _request("DELETE", "/api/blog/post?id=" + urllib.parse.quote(str(pid), safe=""), pin=pin)
         except BlogError as e:
             return {"ok": False, "error": str(e), "auth": e.auth}
         return {"ok": True}

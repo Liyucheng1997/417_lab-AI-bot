@@ -381,7 +381,9 @@
   function usageCredit(c) {
     const pct = c.amount ? (c.used / c.amount) * 100 : 0;
     const level = c.expired ? 'danger' : pct >= 90 || c.days_left <= 3 ? 'warn' : '';
-    const when = c.expired ? `已于 ${c.end}到期` : `${c.start} – ${c.end} · 还剩 ${c.days_left} 天到期`;
+    const when = c.expired ? `已于 ${c.end}到期`
+      : c.monthly ? `${c.start} – ${c.end} · ${c.days_left > 0 ? `${c.days_left} 天后` : '今天'}换新额度`
+      : `${c.start} – ${c.end} · 还剩 ${c.days_left} 天到期`;
     return `<div class="meter credit ${level}"><div class="meter-top"><span>赠送额度 剩余</span><b>${fmtUsd(c.remaining)}<small> / ${fmtUsd(c.amount)}</small></b></div>
       <div class="meter-bar"><i style="width:${Math.min(100, pct)}%"></i></div>
       <small>已用 ${fmtUsd(c.used)} · ${esc(when)}</small></div>`;

@@ -8,6 +8,7 @@ API： Usage and Cost Analytics API（https://platform.claude.com/docs/en/manage
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -111,8 +112,39 @@ def _date(v) -> date:
     return v if isinstance(v, date) else date.fromisoformat(str(v).strip())  # YAML 可能已解析成日期
 
 
+def _reset_at(year: int, month: int, day: int, hour: int, minute: int) -> datetime:
+    """某年某月的重置时刻（本地时间）；月份可以越界（0 = 上一年 12 月），没有这一天的月份用月底。"""
+    year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+    day = min(day, calendar.monthrange(year, month)[1])
+    return datetime(year, month, day, hour, minute).astimezone()
+
+
+def _monthly_credit(key: str, credit: dict, now: datetime) -> dict | None:
+    """每月固定一天发一笔新额度、上一笔同时作废：剩余 = 金额 − 本期开始以来的花费。"""
+    try:
+        amount, day = float(credit["amount"]), int(credit["day"])
+        hour, minute = (int(x) for x in str(credit.get("time") or "0:00").split(":")[:2])
+        if not (1 <= day <= 31 and 0 <= hour < 24 and 0 <= minute < 60):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    local = now.astimezone()
+    start = _reset_at(local.year, local.month, day, hour, minute)
+    if local < start:  # 这个月的还没到，本期是上个月开始的
+        start = _reset_at(local.year, local.month - 1, day, hour, minute)
+        end = _reset_at(local.year, local.month, day, hour, minute)
+    else:
+        end = _reset_at(local.year, local.month + 1, day, hour, minute)
+    used = _cost(key, start.astimezone(timezone.utc), now)
+    return {"amount": amount, "used": round(used, 2), "remaining": round(max(amount - used, 0), 2),
+            "start": f"{start.month}月{start.day}日", "end": f"{end.month}月{end.day}日",
+            "days_left": (end.date() - local.date()).days, "expired": False, "monthly": True}
+
+
 def _credit(key: str, credit: dict, now: datetime) -> dict | None:
     """赠送/预付额度：剩余 = 金额 − 有效期开始以来的花费。"""
+    if "day" in credit:
+        return _monthly_credit(key, credit, now)
     try:
         amount, start, end = float(credit["amount"]), _date(credit["start"]), _date(credit["end"])
     except (KeyError, TypeError, ValueError):

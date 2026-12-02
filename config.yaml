@@ -45,12 +45,14 @@ smart_suggestions: true
 # 启动时自动检查新版本（也可以在面板设置里手动「检查更新」）
 check_updates: true
 
-# API 额度（赠送或预付的 credits）：用量面板按「额度 − 开始日期以来的花费」算剩余和到期天数；留空 = 不显示
-#   amount: 金额（美元）  start / end: 有效期（含首尾两天）
+# API 额度（赠送或预付的 credits）：用量面板按「额度 − 本期开始以来的花费」算剩余；留空 = 不显示
+#   每月发一笔新的、上一笔同时作废（如 Max 订阅送的 API credit）：
+#     amount: 每月金额（美元）  day: 每月几号换新  time: 几点换新（本地时间，可不填 = 0 点）
+#   只有一笔、有固定有效期的：amount + start / end（含首尾两天），如 start: 2026-10-29  end: 2026-12-02
 # api_credit:
 #   amount: 100
-#   start: 2026-10-29
-#   end: 2026-12-02
+#   day: 29
+#   time: "18:33"
 api_credit: {}
 
 # Google AI Studio（Gemini API）：用量面板「API 额度」里显示每天用了多少 token、折合多少钱、赠金还剩多少

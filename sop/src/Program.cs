@@ -188,7 +188,7 @@ namespace MySOP
             if (pi >= 0 && pi + 1 < args.Length)
             {
                 using (var ov = new CaptureOverlay(CaptureMode.Normal))
-                using (var img = ov.RenderPreview(new Rectangle(300, 200, 520, 300), 1))
+                using (var img = ov.RenderPreview(new Rectangle(300, 200, 520, 300), 1, pi + 2 < args.Length ? args[pi + 2] : null))
                     img.Save(args[pi + 1]);
                 p("遮罩预览已保存：" + args[pi + 1]);
             }

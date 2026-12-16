@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .tools import desktop  # 先导入：设置 DPI 感知
 from .tools import phone as phone_tools
-from . import blog, dock, fileindex, gemini, island, phone, server, shellicon, sop, suggest, tokenstats, updater, usage, wifi
+from . import blog, dock, fileindex, gemini, island, phone, redact, server, shellicon, sop, suggest, tokenstats, updater, usage, wifi
 from .agent import BotSession
 from .brand import make_icon
 from . import __version__
@@ -775,6 +775,9 @@ class BotApp:
         if msg.get("cmd") == "show":  # 又双击了一次 exe / 开始菜单
             self.auto_hidden = False
             self.show()
+            return
+        if msg.get("cmd") == "redact":  # 截图工具栏的「码」：AI 自动打码，结果写回文件，不动面板
+            self.submit(redact.process(msg["path"]))
             return
         if msg.get("cmd") == "ask_image":
             text = f"请看这张截图：{msg['path']}\n"

@@ -13,7 +13,7 @@ namespace MySOP.Capture
 {
     public enum CaptureMode { Normal, Ocr, Record }
 
-    enum Tool { None, Rect, Ellipse, Arrow, Pen, Mosaic, Text }
+    enum Tool { None, Rect, Ellipse, Arrow, Pen, Mosaic, Text, MosaicBlock }
 
     class Shape
     {
@@ -23,6 +23,9 @@ namespace MySOP.Capture
         public List<Point> Pts = new List<Point>();
         public string Text;
         public Font Font;
+        public int Batch;          // AI 自动打码的批次号（> 0）：撤销时整批一起撤，单击可单独取消
+        public Bitmap Cache;       // 矩形马赛克缩小后的小图
+        public Rectangle CacheRect;
     }
 
     class ToolButton
@@ -43,7 +46,7 @@ namespace MySOP.Capture
     /// <summary>
     /// 全屏截图遮罩（仿 Snipaste）：
     /// 鼠标悬停自动识别窗口、单击选中窗口、拖拽框选、8 个手柄调整、放大镜取色、
-    /// 标注（矩形/椭圆/箭头/画笔/马赛克/文字）、复制/保存/钉图/OCR。
+    /// 标注（矩形/椭圆/箭头/画笔/马赛克/文字）、AI 自动打码、复制/保存/钉图/OCR。
     /// </summary>
     public class CaptureOverlay : Form
     {
@@ -51,6 +54,7 @@ namespace MySOP.Capture
         //   Enter / Ctrl+C / 双击 = 复制    Ctrl+S = 保存    Ctrl+T / F3 = 钉在屏幕
         //   Ctrl+Z = 撤销    方向键 = 微调选区    Ctrl+A = 选中当前显示器    C = 复制光标处颜色
         //   右键 = 重选 / 退出    Esc = 退出
+        //   Ctrl+M = AI 自动打码（单击某一块取消，Ctrl+Z 整批撤销）
 
         readonly CaptureMode mode;
         readonly Bitmap screen, dim;
@@ -88,6 +92,15 @@ namespace MySOP.Capture
         Rectangle toolbarRect, subbarRect;
         ToolButton hoverButton;
         Rectangle lastDirty;
+
+        // AI 自动打码：选区存成 PNG 交给 Bot（Claude 看图圈出敏感信息），轮询结果文件
+        string redactPath;                 // 正在等结果的截图路径（null = 没在等）
+        Point redactOrigin;                // 发出去的那块图在遮罩里的左上角
+        DateTime redactStart;
+        int redactBatch;
+        string status;                     // 顶部提示条
+        DateTime statusUntil = DateTime.MaxValue;
+        Timer redactTimer;
 
         static readonly Color[] Palette =
         {
@@ -182,6 +195,7 @@ namespace MySOP.Capture
             if (hasSel && mode != CaptureMode.Ocr && drag != DragKind.Creating && drag != DragKind.Resizing && drag != DragKind.Moving) DrawToolbar(g);
             if (ShowMagnifier()) DrawMagnifier(g);
             if (mode == CaptureMode.Ocr) DrawHint(g, "框选要识别文字的区域（单击可选中窗口）· Esc 取消");
+            if (mode == CaptureMode.Normal && status != null) DrawHint(g, status);
             if (mode == CaptureMode.Record)
                 DrawHint(g, hasSel ? "拖动边框或手柄调整录屏框 · Enter 开始录制 · 右键重选 · Esc 取消"
                                    : "框选要录制的区域（单击选中窗口，Ctrl+A 整个屏幕）· Esc 取消");
@@ -321,6 +335,7 @@ namespace MySOP.Capture
                 new ToolButton { Glyph = "", GlyphFont = mdl, Tip = "画笔", Tool = Tool.Pen },
                 new ToolButton { Glyph = "mosaic", Tip = "马赛克", Tool = Tool.Mosaic },
                 new ToolButton { Glyph = "A", Tip = "文字", Tool = Tool.Text },
+                new ToolButton { Glyph = "码", Tip = "AI 自动打码：让 Claude 找出头像、名字、号码、金额…  Ctrl+M", Click = StartRedact, IsOn = () => redactPath != null },
                 new ToolButton { Separator = true },
                 new ToolButton { Glyph = "", GlyphFont = mdl, Tip = "撤销  Ctrl+Z", Click = Undo },
                 new ToolButton { Separator = true },
@@ -591,6 +606,9 @@ namespace MySOP.Capture
                             g.Restore(st);
                         }
                         break;
+                    case Tool.MosaicBlock:
+                        DrawMosaicBlock(g, s, r);
+                        break;
                     case Tool.Text:
                         if (!string.IsNullOrEmpty(s.Text))
                             using (var br = new SolidBrush(s.Color))
@@ -601,6 +619,142 @@ namespace MySOP.Capture
                         break;
                 }
             }
+        }
+
+        /// <summary>矩形马赛克（AI 自动打码用）。格子比画笔马赛克粗，至少把一行字糊成两三格，认不出来。</summary>
+        void DrawMosaicBlock(Graphics g, Shape s, Rectangle r)
+        {
+            r.Intersect(new Rectangle(0, 0, screen.Width, screen.Height));
+            if (r.Width < 2 || r.Height < 2) return;
+            if (s.Cache == null || s.CacheRect != r)
+            {
+                if (s.Cache != null) s.Cache.Dispose();
+                float cell = Math.Max(10 * scale, Math.Min(r.Height / 2.5f, 24 * scale));
+                s.Cache = new Bitmap(Math.Max(1, (int)Math.Ceiling(r.Width / cell)), Math.Max(1, (int)Math.Ceiling(r.Height / cell)));
+                s.CacheRect = r;
+                using (var cg = Graphics.FromImage(s.Cache))
+                using (var ia = new ImageAttributes())
+                {
+                    ia.SetWrapMode(WrapMode.TileFlipXY); // 边缘不要混进透明
+                    cg.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                    cg.DrawImage(screen, new Rectangle(0, 0, s.Cache.Width, s.Cache.Height), r.X, r.Y, r.Width, r.Height, GraphicsUnit.Pixel, ia);
+                }
+            }
+            var st = g.Save();
+            g.SetClip(r, CombineMode.Intersect);
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.SmoothingMode = SmoothingMode.None;
+            g.DrawImage(s.Cache, r);
+            g.Restore(st);
+        }
+
+        static Rectangle ShapeRect(Shape s)
+        {
+            Point a = s.Pts[0], b = s.Pts[s.Pts.Count - 1];
+            return Rectangle.FromLTRB(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Max(a.X, b.X), Math.Max(a.Y, b.Y));
+        }
+
+        // ---------- AI 自动打码 ----------
+        void SetStatus(string text, double seconds = 0)
+        {
+            status = text;
+            statusUntil = seconds > 0 ? DateTime.Now.AddSeconds(seconds) : DateTime.MaxValue;
+            if (text != null && redactTimer == null)
+            {
+                redactTimer = new Timer { Interval = 200 };
+                redactTimer.Tick += (s, e) => RedactTick();
+            }
+            if (redactTimer != null) redactTimer.Enabled = text != null;
+            Invalidate(); lastDirty = Rectangle.Empty;
+        }
+
+        void StartRedact()
+        {
+            if (!hasSel || redactPath != null) return;
+            CommitText();
+            var r = Rectangle.Intersect(sel, new Rectangle(0, 0, screen.Width, screen.Height));
+            if (r.Width < 20 || r.Height < 20) return;
+            try
+            {
+                string dir = Path.Combine(Path.GetTempPath(), "MyAIBot");
+                Directory.CreateDirectory(dir);
+                foreach (var old in Directory.GetFiles(dir, "redact_*"))
+                    if (File.GetCreationTime(old) < DateTime.Now.AddMinutes(-10)) try { File.Delete(old); } catch { }
+                string path = Path.Combine(dir, "redact_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png");
+                using (var bmp = screen.Clone(r, PixelFormat.Format24bppRgb)) bmp.Save(path, ImageFormat.Png); // 原图，不带标注
+                if (!Host.AskAiRedact(path)) { try { File.Delete(path); } catch { } SetStatus("AI Bot 没有在运行，没法自动打码", 4); return; }
+                redactPath = path;
+                redactOrigin = r.Location;
+                redactStart = DateTime.Now;
+                Host.Log("自动打码：已发出 " + r.Width + "×" + r.Height);
+                SetStatus("AI 正在找需要打码的地方…");
+            }
+            catch (Exception ex) { Host.Log("自动打码出错: " + ex); SetStatus("自动打码出错：" + ex.Message, 5); }
+        }
+
+        void RedactTick()
+        {
+            if (redactPath == null)
+            {
+                if (DateTime.Now > statusUntil) SetStatus(null);
+                return;
+            }
+            string result = redactPath + ".json";
+            double secs = (DateTime.Now - redactStart).TotalSeconds;
+            if (!File.Exists(result))
+            {
+                if (secs > 120) { redactPath = null; SetStatus("AI 一直没有回应，自动打码已取消", 5); }
+                else
+                {
+                    string t = "AI 正在找需要打码的地方… " + (int)secs + " 秒";
+                    if (t != status) { status = t; Invalidate(HintRect()); }
+                }
+                return;
+            }
+            redactPath = null;
+            try
+            {
+                var json = new System.Web.Script.Serialization.JavaScriptSerializer()
+                    .Deserialize<Dictionary<string, object>>(File.ReadAllText(result));
+                try { File.Delete(result); } catch { }
+                if (!(json["ok"] is bool) || !(bool)json["ok"])
+                {
+                    Host.Log("自动打码失败: " + json["error"]);
+                    SetStatus("自动打码失败：" + json["error"], 6);
+                    return;
+                }
+                int n = 0;
+                redactBatch++;
+                foreach (Dictionary<string, object> b in (System.Collections.IEnumerable)json["boxes"])
+                {
+                    var box = Rectangle.FromLTRB(Convert.ToInt32(b["x1"]), Convert.ToInt32(b["y1"]), Convert.ToInt32(b["x2"]), Convert.ToInt32(b["y2"]));
+                    box.Inflate((int)(2 * scale), (int)(2 * scale));
+                    box.Offset(redactOrigin);
+                    var sh = new Shape { Kind = Tool.MosaicBlock, Color = color, Width = 1, Batch = redactBatch };
+                    sh.Pts.Add(box.Location);
+                    sh.Pts.Add(new Point(box.Right, box.Bottom));
+                    shapes.Add(sh);
+                    n++;
+                }
+                Host.Log("自动打码：" + n + " 处，" + secs.ToString("0.0") + " 秒");
+                SetStatus(n == 0 ? "AI 没有发现需要打码的内容" : "已打码 " + n + " 处 · 单击某一块可取消 · Ctrl+Z 全部撤销 · 漏掉的用马赛克笔补", n == 0 ? 4 : 7);
+            }
+            catch (Exception ex) { Host.Log("自动打码结果解析失败: " + ex); SetStatus("自动打码出错：" + ex.Message, 5); }
+        }
+
+        /// <summary>没选工具时单击一个自动打码块 = 取消这一块。</summary>
+        bool RemoveAutoBlockAt(Point p)
+        {
+            for (int i = shapes.Count - 1; i >= 0; i--)
+                if (shapes[i].Batch > 0 && ShapeRect(shapes[i]).Contains(p))
+                {
+                    if (shapes[i].Cache != null) shapes[i].Cache.Dispose();
+                    shapes.RemoveAt(i);
+                    Invalidate();
+                    return true;
+                }
+            return false;
         }
 
         static Rectangle ShapeBounds(Shape s, float scale)
@@ -750,6 +904,7 @@ namespace MySOP.Capture
             }
             else if (d == DragKind.Moving || d == DragKind.Resizing)
             {
+                if (d == DragKind.Moving && !movedSinceDown) RemoveAutoBlockAt(e.Location);
                 LayoutToolbar();
                 Invalidate();
                 lastDirty = Rectangle.Empty;
@@ -782,6 +937,7 @@ namespace MySOP.Capture
             if (drag != DragKind.None) return;
             if (hasSel && mode != CaptureMode.Ocr)
             {
+                if (redactPath != null || status != null) { redactPath = null; SetStatus(null); } // 重选：不等 AI 的结果了
                 hasSel = false; shapes.Clear(); tool = Tool.None; toolbarRect = subbarRect = Rectangle.Empty;
                 UpdateHover(); Invalidate(); lastDirty = Rectangle.Empty; UpdateCursor();
                 return;
@@ -801,7 +957,11 @@ namespace MySOP.Capture
         void Undo()
         {
             if (textBox != null) { textBox.Dispose(); textBox = null; return; }
-            if (shapes.Count > 0) { shapes.RemoveAt(shapes.Count - 1); Invalidate(); }
+            if (shapes.Count == 0) return;
+            int batch = shapes[shapes.Count - 1].Batch;
+            if (batch > 0) shapes.RemoveAll(s => s.Batch == batch); // AI 打的码整批撤销
+            else shapes.RemoveAt(shapes.Count - 1);
+            Invalidate();
         }
 
         // ---------- 文字工具 ----------
@@ -873,6 +1033,7 @@ namespace MySOP.Capture
                 case Keys.Control | Keys.T:
                 case Keys.F3: if (hasSel) Finish(FinishAction.Pin); return true;
                 case Keys.Control | Keys.Z: Undo(); return true;
+                case Keys.Control | Keys.M: StartRedact(); return true;
                 case Keys.Control | Keys.A:
                     var mon = monitors.FirstOrDefault(m => m.Contains(mouse));
                     sel = mon.IsEmpty ? ClientRectangle : mon;
@@ -930,7 +1091,7 @@ namespace MySOP.Capture
             }
             if (current != null) r = r.IsEmpty ? ShapeBounds(current, scale) : Rectangle.Union(r, ShapeBounds(current, scale));
             if (ShowMagnifier()) { var m = MagnifierRect(); m.Inflate(4, 4); r = r.IsEmpty ? m : Rectangle.Union(r, m); }
-            if (mode != CaptureMode.Normal) r = r.IsEmpty ? HintRect() : Rectangle.Union(r, HintRect());
+            if (mode != CaptureMode.Normal || status != null) r = r.IsEmpty ? HintRect() : Rectangle.Union(r, HintRect());
             var all = lastDirty.IsEmpty ? r : Rectangle.Union(lastDirty, r);
             if (!all.IsEmpty) Invalidate(all);
             lastDirty = r;
@@ -1013,13 +1174,15 @@ namespace MySOP.Capture
             {
                 screen.Dispose(); dim.Dispose();
                 if (mosaicSmall != null) mosaicSmall.Dispose();
+                if (redactTimer != null) redactTimer.Dispose();
+                foreach (var s in shapes) if (s.Cache != null) s.Cache.Dispose();
                 uiFont.Dispose(); smallFont.Dispose(); glyphFont.Dispose(); glyphFontText.Dispose();
             }
             base.Dispose(disposing);
         }
 
         /// <summary>开发调试用：把遮罩在“已选中 + 显示工具栏”状态下渲染成图片。</summary>
-        public Bitmap RenderPreview(Rectangle selection, int toolIndex)
+        public Bitmap RenderPreview(Rectangle selection, int toolIndex, string redactJson = null)
         {
             sel = selection; hasSel = true; hover = null;
             if (toolIndex > 0) tool = (Tool)toolIndex;
@@ -1030,6 +1193,12 @@ namespace MySOP.Capture
             var s3 = new Shape { Kind = Tool.Mosaic, Color = color, Width = MosaicWidth() };
             for (int i = 0; i < 10; i++) s3.Pts.Add(new Point(sel.X + 40 + i * 15, sel.Y + 150));
             shapes.Add(s1); shapes.Add(s2); shapes.Add(s3);
+            if (redactJson != null) // 走一遍真实的「读 AI 结果 → 画马赛克块」（文件会被读完删掉）
+            {
+                redactPath = redactJson.Substring(0, redactJson.Length - ".json".Length);
+                redactOrigin = sel.Location; redactStart = DateTime.Now;
+                RedactTick();
+            }
             LayoutToolbar();
             var pad = Rectangle.Union(sel, Rectangle.Union(toolbarRect, subbarRect.IsEmpty ? toolbarRect : subbarRect));
             pad.Inflate(60, 60);

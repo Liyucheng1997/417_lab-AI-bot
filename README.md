@@ -183,6 +183,10 @@ Bot 启动时会在后台一起启动 `sop\bin\SOP.exe`（C# 写的小程序，�
 和 AI 打通：截图工具栏的 **AI** 按钮、贴图右键的「问 AI」、OCR 结果窗口的「发给 AI」，
 都会把内容放进 Bot 的输入框，补一句问题按 Enter 即可。
 
+**AI 自动打码**：截图工具栏的 **码** 按钮（或 `Ctrl+M`）把选中的这块截图发给 Claude Opus 5.5，
+让它找出头像、名字、手机号 / 卡号 / 账号、金额、地址、二维码等，十来秒后自动盖上马赛克。
+单击某一块可以取消，`Ctrl+Z` 整批撤销，漏掉的用马赛克笔补。注意这一步截图会上传给 Claude（用订阅额度）。
+
 菜单在托盘「B」→ **截图与识字**，以及面板设置里。自定义工作流（打开文件夹、输入固定文字、调用命令）
 写在 `sop\bin\config.json` 的 `workflows` 里，说明见 `sop\README.md`。
 改了 C# 代码后运行 `powershell -ExecutionPolicy Bypass -File sop\build.ps1`，再在托盘点「重启这个模块」。

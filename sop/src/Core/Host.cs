@@ -88,6 +88,12 @@ namespace MySOP.Core
             SendToAi("{\"cmd\":\"ask_text\",\"text\":" + Config.ToAsciiJsonString(text) + "}");
         }
 
+        /// <summary>AI 自动打码：让 Bot 用 Claude 看这张图，结果写到 path + ".json"。Bot 没在运行返回 false。</summary>
+        public static bool AskAiRedact(string path)
+        {
+            return HotkeyManager.SendTo(AiBotWindow, "{\"cmd\":\"redact\",\"path\":" + Config.ToAsciiJsonString(path) + "}");
+        }
+
         static void SendToAi(string json)
         {
             if (!HotkeyManager.SendTo(AiBotWindow, json))

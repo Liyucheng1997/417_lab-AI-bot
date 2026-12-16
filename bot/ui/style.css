@@ -243,7 +243,20 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 .tool-btn:hover .ico { transform: rotate(90deg); transition: transform 0.3s var(--spring); }
 #btn-history:hover .ico { transform: rotate(-30deg); }
 .pills-sep { width: 1px; height: 14px; background: var(--line-strong); margin: 0 2px; opacity: 0.6; }
-.pill::after { content: ' ▾'; font-size: 9px; opacity: 0.6; }
+/* 思考深度：5 档的小滑块，拖一下就换档 */
+.effort { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 2px 0 4px; color: var(--text-2); font-size: 12px; font-weight: 500; flex: none; }
+.effort input { -webkit-appearance: none; appearance: none; width: 42px; height: 18px; margin: 0; background: transparent; cursor: pointer; --f: 0.5; }
+.effort input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent-color) calc(6px + (100% - 12px) * var(--f)), var(--fill-hover) 0); }
+.effort input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.28); transition: transform 0.2s var(--spring); }
+.effort input:hover::-webkit-slider-thumb { transform: scale(1.15); }
+.effort input:active::-webkit-slider-thumb { transform: scale(1.3); }
+.effort input:focus-visible { outline: none; }
+.effort span { min-width: 2em; transition: color 0.15s; }
+.effort:hover span { color: var(--text); }
+#btn-new { padding: 0 6px; }
+/* 这一行现在有 5 样东西：收紧一点，名字长的模型（Sonnet 5.5）也放得下 */
+.composer .pills { gap: 5px; }
+.composer .pill { padding: 0 10px; }
 .send { position: relative; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--primary); color: var(--ink-text); display: inline-flex; align-items: center; justify-content: center; transition: background 0.2s, transform 0.25s var(--spring), opacity 0.15s; }
 .send:hover { background: var(--primary-hover); transform: scale(1.06); }
 .send:hover .ico-send { transform: translateY(-2px); }
@@ -255,7 +268,48 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 .busy .send .ico-send { opacity: 0; transform: scale(0.3) rotate(90deg); }
 .busy .send .ico-stop { opacity: 1; transform: none; }
 
+/* ---------- 语音操控 ---------- */
+.row-end { display: flex; align-items: center; gap: 6px; flex: none; }
+.mic { position: relative; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--fill); color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; transition: background 0.2s, color 0.2s, transform 0.25s var(--spring); }
+.mic:hover { background: var(--fill-hover); color: var(--text); transform: scale(1.06); }
+.mic:active { transform: scale(0.88); }
+.mic.on { background: var(--day); color: #fff; }
+.mic.on::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--day); animation: micPulse 1.6s ease-out infinite; pointer-events: none; }
+@keyframes micPulse { from { transform: scale(0.9); opacity: 0.6; } to { transform: scale(1.3); opacity: 0; } }
+.voice-bar { display: flex; align-items: center; gap: 10px; margin: 0 2px 8px; padding: 7px 7px 7px 14px; border-radius: 99px; background: var(--glass-strong); backdrop-filter: blur(24px) saturate(1.6); border: 1px solid var(--line); box-shadow: var(--shadow-card); font-size: 12.5px; animation: popIn 0.2s var(--ease-out); }
+.voice-bar[hidden] { display: none; }
+.vb-wave { display: inline-flex; align-items: center; gap: 2.5px; height: 16px; flex: none; }
+.vb-wave i { width: 3px; height: 5px; border-radius: 2px; background: var(--day); opacity: 0.5; transition: opacity 0.2s; }
+.voice-bar.live .vb-wave i { opacity: 1; animation: vbWave 0.9s ease-in-out infinite; }
+.vb-wave i:nth-child(2) { animation-delay: 0.12s; }
+.vb-wave i:nth-child(3) { animation-delay: 0.24s; }
+.vb-wave i:nth-child(4) { animation-delay: 0.36s; }
+@keyframes vbWave { 0%, 100% { height: 5px; } 50% { height: 15px; } }
+.vb-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-3); }
+.voice-bar.strong .vb-text { color: var(--text); }
+.vb-end { flex: none; height: 24px; padding: 0 11px; border: 0; border-radius: 99px; background: var(--fill); color: var(--text-2); font-size: 12px; font-weight: 500; transition: background 0.15s, color 0.15s; }
+.vb-end:hover { background: var(--fill-hover); color: var(--text); }
+.voice-chip { align-self: flex-end; font-size: 12px; color: var(--text-3); padding: 0 6px; margin-top: -4px; }
+.voice-chip.note { align-self: center; margin-top: 0; }
+.vs-progress { height: 4px; border-radius: 2px; background: var(--fill); margin: 0 0 12px; overflow: hidden; }
+.vs-progress i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--day); transition: width 0.3s var(--ease-out); }
+.vs-progress[hidden] { display: none; }
+
 /* ---------- 弹层 ---------- */
+/* 设置菜单里带控件的行（开关、分段选择）：点了不关菜单，悬停也不整行变黑 */
+.menu-item.row-ctl:hover { background: var(--hover); color: inherit; }
+.menu-item.row-ctl:hover small { color: var(--text-3); opacity: 1; }
+.switch { position: relative; flex: none; width: 30px; height: 18px; margin-left: 12px; border-radius: 99px; background: var(--fill-hover); transition: background 0.2s; }
+.switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform 0.28s var(--spring); }
+.menu-item.on .switch { background: var(--accent-color); }
+.menu-item.on .switch::after { transform: translateX(12px); }
+.menu-item .seg { margin: 0 0 0 12px; flex: none; }
+.menu-item .seg button { height: 22px; padding: 0 9px; font-size: 11.5px; border-radius: 7px; }
+.menu-item.sub::after { content: '›'; margin-left: 12px; color: var(--text-3); font-size: 15px; line-height: 1; }
+.menu-item.sub:hover::after { color: inherit; }
+.menu-item.back { color: var(--text-2); font-weight: 500; }
+.menu-item.back::before { content: '‹'; font-size: 15px; line-height: 1; margin: 0 2px 0 2px; }
+.popover.settings { min-width: 236px; }
 .popover .menu-item.checked::after { content: '✓'; margin-left: auto; color: var(--accent-text); }
 .popover .menu-item.checked:hover::after { color: inherit; }
 .menu-item small { color: var(--text-3); margin-left: 8px; }

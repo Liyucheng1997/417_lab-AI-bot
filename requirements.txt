@@ -18,3 +18,9 @@ winrt-Windows.Foundation.Collections
 winrt-Windows.Media.Control
 winrt-Windows.Storage.Streams
 paramiko>=3.4
+sherpa-onnx>=2.0
+sounddevice>=0.5
+edge-tts>=7.0
+soundfile>=0.13
+SoundCard>=0.4.3
+livekit>=1.0

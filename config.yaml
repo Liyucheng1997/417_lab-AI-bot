@@ -87,6 +87,34 @@ phone_on_top: false
 phone_max_size: 0
 phone_keyboard: sdk
 
+# 语音操控（输入框旁的麦克风按钮）：开口说话就能实时指挥 Bot 操作电脑
+#   voice_hotkey：开始 / 结束的快捷键（留空 = 不用快捷键）。连按两下 Esc 也能结束
+#   voice_model：语音用的模型。实测 Opus 5.5 在简单指令上和 Haiku 一样快（说完约 1 秒开始动手），而且聪明得多；
+#              想省订阅额度可以换成 claude-sonnet-5-5 / claude-haiku-5-5
+#   voice_effort：语音模型的思考深度 low / medium / high；越高越稳，但复杂指令会多想几秒
+#   voice_reply：做完用语音回一句；false = 只在灵动岛上显示文字
+#   voice_language：识别语言 zh / en / ja / ko / yue；auto = 自动判断（短句子容易判断错）
+#   voice_mic：麦克风名称里的几个字（留空 = 系统默认麦克风）
+#   voice_ignore_pc_audio：不听电脑自己放的声音。电脑外放视频、音乐、会议时，麦克风会把里面的人声也收进去当成指令；
+#              打开后会把扬声器正在播放的内容从麦克风里消掉，只认你说的话。设置菜单里也能开关
+#   voice_tts：用什么声音念。edge = 微软在线神经语音（接近真人；要联网，回复的文字会发到微软服务器合成，
+#              断网或出错时自动改用 Windows 语音）；system = Windows 自带语音（离线，比较机械）
+#   voice_edge_voice：在线语音用哪个声音。女声 zh-CN-XiaoxiaoNeural（晓晓）/ zh-CN-XiaoyiNeural（晓伊），
+#              男声 zh-CN-YunxiNeural（云希）/ zh-CN-YunjianNeural（云健）/ zh-CN-YunyangNeural（云扬）
+#   voice_tts_voice：Windows 语音名称里的几个字，如 Yaoyao / Huihui / Kangkang（留空 = 自动选中文语音）
+#   voice_idle_minutes：多少分钟没说话就自动结束（0 = 一直开着）
+voice_hotkey: ctrl+alt+v
+voice_model: claude-opus-5-5
+voice_effort: medium
+voice_reply: true
+voice_language: zh
+voice_mic: ""
+voice_ignore_pc_audio: true
+voice_tts: edge
+voice_edge_voice: zh-CN-XiaoxiaoNeural
+voice_tts_voice: ""
+voice_idle_minutes: 5
+
 # 是否加载你在 Claude Code 里配置的 MCP 服务器、技能和插件（~/.claude）
 load_user_settings: true
 

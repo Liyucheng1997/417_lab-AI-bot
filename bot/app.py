@@ -24,6 +24,7 @@ from .agent import BotSession
 from .brand import make_icon
 from . import __version__
 from .config import CONFIG_PATH, EFFORTS, FROZEN, MEMORY_PATH, MODELS, POLICIES, RES_DIR, ROOT, Config
+from .voice import Voice
 
 import pystray
 import webview
@@ -97,6 +98,7 @@ class Api:
                 "busy": self._app.bot.busy if self._app.bot else False,
                 "version": __version__, "update": self._app.update_info,
                 "pinned": self._app.pinned, "nickname": cfg.nickname, "island": cfg.island,
+                "voice_hotkey": cfg.voice_hotkey, "voice": self._app.voice.status() if self._app.voice else {},
                 "look": {"fluid_color": cfg.fluid_color, "fluid_opacity": cfg.fluid_opacity,
                          "avatar_size": cfg.avatar_size}}
 
@@ -115,6 +117,26 @@ class Api:
         if app.island:
             app.island.set_enabled(bool(on))
         return app.cfg.island
+
+    # ---------------- 语音操控
+    def voice_toggle(self):
+        self._app.voice.toggle()
+
+    def voice_download(self):
+        self._app.voice.download()
+
+    def set_voice_reply(self, on: bool):
+        """做完要不要用语音回一句。"""
+        self._app.cfg.save_keys(voice_reply=str(bool(on)).lower())
+        self._app.cfg.voice_reply = bool(on)  # 文件里写 true / false，内存里是布尔值
+        return self._app.cfg.voice_reply
+
+    def set_voice_ignore_pc(self, on: bool):
+        """语音操控时不听电脑自己放的声音（视频、音乐里的人声不会被当成指令）。"""
+        self._app.cfg.save_keys(voice_ignore_pc_audio=str(bool(on)).lower())
+        self._app.cfg.voice_ignore_pc_audio = bool(on)
+        self._app.voice.set_ignore_pc(bool(on))
+        return self._app.cfg.voice_ignore_pc_audio
 
     def check_update(self):
         return self._app.check_update()
@@ -174,7 +196,8 @@ class Api:
         self._app.cfg.save_keys(permission_policy=policy)
 
     def set_effort(self, effort: str):
-        self._app.cfg.save_keys(effort=effort)  # 新对话生效
+        if effort in EFFORTS:
+            self._app.cfg.save_keys(effort=effort)  # 下一句话生效（BotSession.send 发现变了会带着当前对话重连）
 
     def history(self):
         from claude_agent_sdk import list_sessions
@@ -422,6 +445,7 @@ class BotApp:
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True, name="bot-loop").start()
         self.bot: BotSession | None = None
+        self.voice: Voice | None = None
         self.window: webview.Window | None = None
         self.hwnd = 0
         self.visible = True
@@ -467,6 +491,12 @@ class BotApp:
                 self.show_later()
             elif not self.visible and self.edge:
                 self.edge.pulse()  # 收着的时候做完了：边缘把手呼吸几下
+        elif ev["type"] == "voice" and ev["state"] in ("listening", "off") and self.auto_hidden \
+                and not (self.bot and self.bot.busy):
+            self.auto_hidden = False   # 语音那边点完了：把刚才让路的面板放回来
+            self.show_later()
+        elif ev["type"] == "voice_setup" and ev["state"] == "need" and not self.visible:
+            self.show_later()          # 还没下载语音模型：叫出面板，里面有下载按钮
 
     def _pump(self) -> None:
         """把事件批量推给网页；合并连续的文字增量，避免卡顿。"""
@@ -492,11 +522,34 @@ class BotApp:
         self.emit(req)
         if not self.visible:
             self.auto_hidden = False
-            self.show_later(activate=True)
+            # 语音操控时不抢键盘焦点：主人多半直接说「可以 / 不行」，焦点留在他正在操作的软件上
+            self.show_later(activate=not req.get("voice"))
         try:
             return await fut
         finally:
             self._pending.pop(req["id"], None)
+            if req.get("voice"):
+                self.emit({"type": "permission_done", "id": req["id"]})  # 用嘴回答的：让卡片也变成已处理
+
+    # ------------------------------------------------------------ 语音操控
+    def _voice_delegate(self, task: str) -> str:
+        """语音助手把复杂任务交给主 Bot（在 Bot 的 asyncio 线程里调用）。返回给语音助手看的一句话。"""
+        if self.bot.busy:
+            return "主 Bot 正在忙别的任务。等它做完再交，或者请主人先说「停」。"
+        self.emit({"type": "voice_task", "text": task})
+        self.submit(self.bot.send(task))
+        if not self.visible:
+            self.auto_hidden = False
+            self.show_later(activate=False)
+        return "已经交给主 Bot，它会在面板里接着做。跟主人说一声就行，不用等结果。"
+
+    def _voice_level(self, v: float) -> None:
+        if self.island:
+            self.island.voice_level = v
+
+    def toggle_voice(self) -> None:
+        if self.voice:
+            self.voice.toggle()
 
     def resolve_permission(self, req_id: str, decision: str) -> None:
         fut = self._pending.get(req_id)
@@ -1037,6 +1090,8 @@ class BotApp:
             pystray.MenuItem("新对话", lambda: (self.submit(self.bot.start()), self.window.evaluate_js("bot.clear()"))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("截图与识字", self._sop_menu(), visible=sop.available()),
+            pystray.MenuItem(lambda _: "结束语音操控" if self.voice and self.voice.active
+                             else f"语音操控　{self.cfg.voice_hotkey.upper()}", lambda: self.toggle_voice()),
             pystray.MenuItem("随手记", lambda: self.open_note()),
             pystray.MenuItem("手机投屏", lambda: self.open_phone()),
             pystray.Menu.SEPARATOR,
@@ -1054,6 +1109,11 @@ class BotApp:
         if self._quitting:
             return
         self._quitting = True
+        try:
+            if self.voice and self.voice.active:
+                self.submit(self.voice._stop()).result(timeout=4)
+        except Exception:
+            pass
         try:
             self.submit(self.bot.stop()).result(timeout=5)
         except Exception:
@@ -1078,6 +1138,8 @@ class BotApp:
         if FROZEN and STARTUP_LINK.exists() and STARTUP_LINK.read_text(encoding="utf-16") != launcher_script():
             write_launcher(STARTUP_LINK)  # 开机自启指向当前这份程序（比如从源码版换成安装版）
         self.bot = BotSession(self.cfg, self.emit, self.ask_permission)
+        self.voice = Voice(self.cfg, self.loop, self.emit, self.ask_permission, self.resolve_permission,
+                           self._voice_delegate, lambda: self.submit(self.bot.interrupt()), self._voice_level)
         desktop.before_pointer = self._before_pointer
         desktop.capture_guard = self._capture_guard
         phone_tools.open_mirror = self.phone_mirror
@@ -1090,7 +1152,7 @@ class BotApp:
         try:  # 顶部灵动岛（液态玻璃）；出问题不影响面板
             self.island = island.Island(
                 {"panel": lambda: self.show(True), "search": self.open_search, "phone": self.open_phone,
-                 "note": self.open_note,
+                 "note": self.open_note, "voice": self.toggle_voice,
                  "stop": lambda: self.submit(self.bot.interrupt())},
                 panel_visible=lambda: self.visible)
             self.island.set_enabled(self.cfg.island)
@@ -1107,6 +1169,9 @@ class BotApp:
         if self.cfg.note_hotkey:
             threading.Thread(target=hotkey_loop, args=(self.cfg.note_hotkey, self.open_note), daemon=True,
                              name="note-hotkey").start()
+        if self.cfg.voice_hotkey:
+            threading.Thread(target=hotkey_loop, args=(self.cfg.voice_hotkey, self.toggle_voice), daemon=True,
+                             name="voice-hotkey").start()
         self.files.start()
         tokenstats.warm_up(delay=45)  # 第一次要读几个 GB 的会话记录：等开机忙完再在后台读
         sop.listen(self.on_sop_message)
@@ -1123,6 +1188,9 @@ class BotApp:
 
 
 def main() -> None:
+    if "--selftest" in sys.argv:   # 发布前的打包自检（见 bot/voice/selftest.py），不启动界面
+        from .voice import selftest
+        os._exit(selftest.run())
     # 只允许运行一个实例；重复启动时把已有面板叫出来
     ctypes.windll.kernel32.CreateMutexW(None, False, "MyAIBot.SingleInstance")
     if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS

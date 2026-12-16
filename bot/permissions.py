@@ -12,6 +12,7 @@ READ_ONLY_TOOLS = {
     "mcp__desktop__inspect_window", "mcp__desktop__get_clipboard", "mcp__desktop__wait",
     "mcp__desktop__list_processes", "mcp__desktop__cursor_position", "mcp__desktop__list_apps",
     "mcp__desktop__find_files", "mcp__desktop__claude_usage",
+    "mcp__desktop__ask_bot",  # 语音助手把任务转交给主 Bot（主 Bot 做的每一步另有自己的检查）
     "mcp__phone__status", "mcp__phone__screenshot", "mcp__phone__inspect", "mcp__phone__list_apps",
     "mcp__server__status",
 }
@@ -21,7 +22,7 @@ DESKTOP_ACTION_TOOLS = {
     "mcp__desktop__click", "mcp__desktop__move_mouse", "mcp__desktop__drag",
     "mcp__desktop__scroll", "mcp__desktop__type_text", "mcp__desktop__press_keys",
     "mcp__desktop__focus_window", "mcp__desktop__open", "mcp__desktop__set_clipboard",
-    "mcp__desktop__click_element",
+    "mcp__desktop__click_element", "mcp__desktop__click_text",
     "mcp__phone__tap", "mcp__phone__tap_element", "mcp__phone__swipe", "mcp__phone__type_text",
     "mcp__phone__press_key", "mcp__phone__open_app", "mcp__phone__mirror",
     "mcp__server__terminal",

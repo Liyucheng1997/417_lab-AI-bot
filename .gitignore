@@ -18,3 +18,6 @@ sop/bin/SOP.exe
 
 # 手机投屏组件 scrcpy + adb（约 11 MB，首次使用或打包时从 GitHub 下载并校验）
 phone/
+
+# 语音操控的离线识别模型（约 230 MB，第一次用时下载）。开头的 / 不能省：只忽略根目录的 voice，不是 bot/voice 代码
+/voice/

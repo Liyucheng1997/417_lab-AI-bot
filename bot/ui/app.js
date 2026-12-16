@@ -7,7 +7,8 @@
   const msgs = $('#messages'), scroller = $('#scroll'), input = $('#input'), app = $('#app');
   let api = null, state = {}, busy = false;
   let curBot = null, curRaw = '', curSteps = null;
-  const steps = {};
+  const steps = {}, perms = {};
+  let voiceOn = false, voiceCard = null;
 
   // ---------------- 小工具 ----------------
   function md(src) {
@@ -141,8 +142,72 @@
         c.classList.add('done');
         c.appendChild(el('div', 'perm-verdict', { allow: '已允许', always: '已允许（本次对话不再询问同类操作）', deny: '已拒绝' }[b.dataset.d]));
       });
+      perms[ev.id] = c;
       add(c);
       toBottom(true);
+    },
+    // 语音操控时用嘴回答了「可以 / 不行」：卡片跟着变成已处理
+    permission_done(ev) {
+      const c = perms[ev.id];
+      if (c && !c.classList.contains('done')) { c.classList.add('done'); c.appendChild(el('div', 'perm-verdict', '已用语音回答')); }
+    },
+    // ---------------- 语音操控 ----------------
+    voice(ev) {
+      voiceOn = !!ev.active;
+      $('#btn-voice').classList.toggle('on', voiceOn);
+      const bar = $('#voice-bar');
+      bar.hidden = !voiceOn;
+      if (!voiceOn) return;
+      const tail = (t) => (t.length > 30 ? '…' + t.slice(-29) : t);
+      let text = '在听，直接说', strong = false, live = false;
+      if (ev.confirm) { text = `${ev.confirm}：说「可以」或「不行」`; strong = true; }
+      else if (ev.hearing) { text = tail(ev.text || '…'); strong = true; live = true; }
+      else if (ev.state === 'loading') text = '正在准备…';
+      else if (ev.state === 'thinking') { text = tail(ev.text || '…'); live = true; }
+      else if (ev.state === 'acting') { text = ev.label || '正在操作'; strong = true; live = true; }
+      else if (ev.speaking && ev.reply) { text = ev.reply; strong = true; live = true; }
+      $('#vb-text').textContent = text;
+      bar.classList.toggle('strong', strong);
+      bar.classList.toggle('live', live);
+    },
+    voice_log(ev) {
+      if (ev.role === 'user') add(el('div', 'msg user', esc(ev.text)));
+      else if (ev.role === 'bot') add(el('div', 'msg bot', md(ev.text)));
+      else if (ev.role === 'local') add(el('div', 'voice-chip', `已直接执行 · ${esc(ev.text)}`));
+      else if (ev.role === 'note') add(el('div', 'voice-chip note', esc(ev.text)));
+      else add(el('div', 'notice err', esc(ev.text)));
+      toBottom();
+    },
+    voice_task(ev) {   // 语音助手把任务转交给主 Bot
+      add(el('div', 'msg user', esc(ev.text)));
+      showTyping(); toBottom(true); setBusy(true); setStatus('thinking');
+    },
+    voice_setup(ev) {
+      if (ev.state === 'need') {
+        if (voiceCard && voiceCard.isConnected && !voiceCard.classList.contains('done')) { toBottom(true); return; }
+        const c = voiceCard = el('div', 'perm');
+        c.innerHTML = `<div class="perm-title">语音操控：先下载语音识别模型</div>
+          <div class="perm-reason">约 ${ev.mb} MB，只需下载一次。识别全程在这台电脑上进行，录音不会上传。</div>
+          <div class="vs-progress" hidden><i></i></div>
+          <div class="perm-actions"><button class="btn btn-primary btn-sm" data-d="go">下载并开始</button>
+          <button class="btn btn-sm" data-d="no">以后再说</button></div>`;
+        c.querySelector('[data-d="go"]').onclick = (e) => {
+          api.voice_download(); e.currentTarget.disabled = true; e.currentTarget.textContent = '正在下载…';
+          c.querySelector('.vs-progress').hidden = false;
+        };
+        c.querySelector('[data-d="no"]').onclick = () => { c.classList.add('done'); };
+        add(c); toBottom(true);
+      } else if (ev.state === 'downloading' && voiceCard) {
+        voiceCard.querySelector('.vs-progress').hidden = false;
+        voiceCard.querySelector('.vs-progress i').style.width = `${ev.pct}%`;
+        const b = voiceCard.querySelector('[data-d="go"]'); b.disabled = true; b.textContent = `正在下载 ${ev.pct}%`;
+      } else if (ev.state === 'ready') {
+        if (voiceCard) { voiceCard.querySelector('.vs-progress').hidden = true; voiceCard.classList.add('done'); voiceCard.appendChild(el('div', 'perm-verdict', '下载好了，语音操控已经开始，直接说话就行')); }
+        if (state.voice) state.voice.model = true;
+      } else if (ev.state === 'error') {
+        toast(ev.message, 'error');
+        if (voiceCard) { const b = voiceCard.querySelector('[data-d="go"]'); b.disabled = false; b.textContent = '重试'; }
+      }
     },
     result(ev) {
       hideTyping(); endBot(); curSteps = null;
@@ -249,6 +314,8 @@
     if (e.key === 'Escape') { if (busy) api.stop(); else api.hide(); }
   });
   $('#btn-send').onclick = () => (busy ? api.stop() : send());
+  $('#btn-voice').onclick = () => api && api.voice_toggle();
+  $('#vb-end').onclick = () => api && voiceOn && api.voice_toggle();
 
   // ---------------- 欢迎页：问候 + AI 猜你想做 ----------------
   const FALLBACK = [
@@ -301,17 +368,57 @@
     for (const it of items) {
       if (it === '-') { pop.appendChild(el('div', 'menu-sep')); continue; }
       if (it.header) { pop.appendChild(el('div', 'menu-header', esc(it.header))); continue; }
-      const m = el('div', `menu-item ${it.checked ? 'checked' : ''}`, it.html || `<span class="menu-label">${esc(it.label)}</span>${it.hint ? `<small>${esc(it.hint)}</small>` : ''}`);
-      m.onclick = () => { closePop(); it.run(); };
+      const text = it.html || `<span class="menu-label">${esc(it.label)}</span>${it.hint ? `<small>${esc(it.hint)}</small>` : ''}`;
+      let m;
+      // toggle / value 写成函数：从子菜单返回、重画菜单时拿到的是当前值，不是打开菜单那一刻的值
+      if ('toggle' in it) {          // 开关：点了就切换，菜单不关
+        m = el('div', `menu-item row-ctl ${it.toggle() ? 'on' : ''}`, `${text}<i class="switch"></i>`);
+        m.onclick = async () => { m.classList.toggle('on'); m.classList.toggle('on', !!(await it.run(m.classList.contains('on')))); };
+      } else if (it.seg) {           // 分段选择：几个选项排成一行
+        const cur = it.value();
+        m = el('div', 'menu-item row-ctl', `${text}<div class="seg">${it.seg.map(([k, v]) => `<button data-k="${esc(k)}" class="${k === cur ? 'on' : ''}">${esc(v)}</button>`).join('')}</div>`);
+        m.querySelectorAll('.seg button').forEach((b) => b.onclick = () => {
+          m.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x === b));
+          it.run(b.dataset.k);
+        });
+      } else if (it.sub) {           // 子菜单：点进去，最上面一行返回
+        m = el('div', 'menu-item sub', text);
+        m.onclick = () => popup(anchor, [{ label: it.label, back: true, run: () => popup(anchor, items, cls) }, '-', ...it.sub], cls);
+      } else {
+        m = el('div', `menu-item ${it.checked ? 'checked' : ''} ${it.back ? 'back' : ''}`, text);
+        m.onclick = () => { if (!it.back) closePop(); it.run(); };
+      }
       pop.appendChild(m);
     }
     document.body.appendChild(pop); syncHold();
     const r = anchor.getBoundingClientRect(), pr = pop.getBoundingClientRect();
     const up = r.top > window.innerHeight / 2;
     pop.style.top = (up ? Math.max(4, r.top - pr.height - 6) : r.bottom + 6) + 'px';
+    if (cls.includes('settings')) { pop.style.right = '8px'; pop.style.transformOrigin = 'top right'; return; }   // 设置菜单贴右边
     pop.style.left = Math.max(4, Math.min(r.left, window.innerWidth - pr.width - 8)) + 'px';
     pop.style.transformOrigin = up ? 'bottom left' : 'top left';
   }
+
+  // ---------------- 思考深度滑块（输入框下面） ----------------
+  const EFFORT_NAMES = { low: '快速', medium: '适中', high: '深入', xhigh: '更深', max: '极致' };
+  const effortRange = $('#effort-range');
+  function paintEffort(i) {
+    const list = state.efforts || [];
+    effortRange.style.setProperty('--f', list.length > 1 ? i / (list.length - 1) : 0);
+    $('#effort-label').textContent = EFFORT_NAMES[list[i]] || list[i] || '';
+  }
+  function refreshEffort() {
+    const list = state.efforts || [];
+    effortRange.max = Math.max(1, list.length - 1);
+    effortRange.value = Math.max(0, list.indexOf(state.effort));
+    paintEffort(+effortRange.value);
+  }
+  effortRange.addEventListener('input', () => paintEffort(+effortRange.value));
+  effortRange.addEventListener('change', () => {
+    const x = state.efforts[+effortRange.value];
+    if (x && x !== state.effort) { state.effort = x; api.set_effort(x); }
+    input.focus();
+  });
 
   function refreshPills() {
     $('#pill-model').textContent = state.models[state.model] || state.model;
@@ -327,7 +434,6 @@
     run: () => { state.policy = id; api.set_policy(id); refreshPills(); },
   })));
 
-  const THEMES = { auto: '跟随系统', light: '浅色', dark: '深色' };
   function applyTheme() {
     let t = 'auto'; try { t = localStorage.getItem('theme') || 'auto'; } catch (e) {}
     const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -337,30 +443,32 @@
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
   $('#btn-settings').onclick = (e) => {
-    const theme = applyTheme();
+    // 常用的开关直接摆出来，点了就生效；不常用的收进两个子菜单。
+    // 思考深度在输入框下面的滑块上，开始语音在输入框旁的麦克风上，这里不再重复。
     popup(e.currentTarget, [
-      { header: '思考深度（新对话生效）' },
-      ...state.efforts.map((x) => ({ label: { low: '快速', medium: '适中', high: '深入', xhigh: '很深入', max: '极致' }[x], hint: x, checked: x === state.effort, run: () => { state.effort = x; api.set_effort(x); toast('新对话生效'); } })),
-      '-', { header: '外观' },
-      ...Object.entries(THEMES).map(([k, v]) => ({ label: v, checked: k === theme, run: () => { try { localStorage.setItem('theme', k); } catch (e) {} applyTheme(); } })),
+      { label: '外观', seg: [['auto', '自动'], ['light', '浅色'], ['dark', '深色']], value: applyTheme, run: (k) => { try { localStorage.setItem('theme', k); } catch (e) {} applyTheme(); } },
       { label: '墨迹颜色与形象大小…', run: openLook },
-      { label: '顶部灵动岛', hint: '液态玻璃', checked: state.island, run: async () => { state.island = await api.set_island(!state.island); toast(state.island ? '已打开灵动岛' : '已关闭灵动岛'); } },
       '-',
-      { label: '分享当前 WiFi…', hint: '二维码 / 密码', run: openWifi },
-      { label: '开机自动启动', checked: state.autostart, run: async () => { state.autostart = await api.set_autostart(!state.autostart); toast(state.autostart ? '已开启开机自启' : '已关闭开机自启'); } },
-      '-', { header: '截图与识字' },
-      { label: '打开录屏文件夹', hint: 'Ctrl+F1 录屏', run: () => api.sop_cmd('record-folder') },
-      { label: '编辑快捷短语', hint: 'r1 → [1]', run: () => api.sop_cmd('hotstrings-edit') },
-      { label: '热键与工作流设置', run: () => api.sop_cmd('edit-config') },
-      { label: '热键一览', run: () => api.sop_cmd('hotkeys') },
+      { label: '顶部灵动岛', toggle: () => !!state.island, run: async (on) => (state.island = await api.set_island(on)) },
+      { label: '语音回复', hint: '做完念一句', toggle: () => !!(state.voice && state.voice.reply), run: async (on) => (state.voice.reply = await api.set_voice_reply(on)) },
+      { label: '不听电脑的声音', hint: '语音时', toggle: () => !!(state.voice && state.voice.ignore_pc), run: async (on) => (state.voice.ignore_pc = await api.set_voice_ignore_pc(on)) },
+      { label: '开机自动启动', toggle: () => !!state.autostart, run: async (on) => (state.autostart = await api.set_autostart(on)) },
       '-',
-      { label: '编辑长期记忆', run: () => api.open_path('memory') },
-      { label: '打开配置文件', hint: '快捷键等', run: () => api.open_path('config') },
-      { label: '打开程序文件夹', run: () => api.open_path('folder') },
+      { label: '分享当前 WiFi…', run: openWifi },
+      { label: '截图与识字', sub: [
+        { label: '打开录屏文件夹', hint: 'Ctrl+F1 录屏', run: () => api.sop_cmd('record-folder') },
+        { label: '编辑快捷短语', hint: 'r1 → [1]', run: () => api.sop_cmd('hotstrings-edit') },
+        { label: '热键与工作流设置', run: () => api.sop_cmd('edit-config') },
+        { label: '热键一览', run: () => api.sop_cmd('hotkeys') },
+      ] },
+      { label: '记忆与配置文件', sub: [
+        { label: '编辑长期记忆', hint: 'Bot 记住的偏好', run: () => api.open_path('memory') },
+        { label: '打开配置文件', hint: '快捷键、语音等', run: () => api.open_path('config') },
+        { label: '打开程序文件夹', run: () => api.open_path('folder') },
+      ] },
       '-',
-      { label: '检查更新', hint: `当前 v${state.version}`, run: checkUpdate },
+      { label: '检查更新', hint: `v${state.version}`, run: checkUpdate },
     ], 'settings');
-    pop.style.left = ''; pop.style.right = '8px';
   };
 
   // ---------------- 用量：订阅额度 + API ----------------
@@ -1736,7 +1844,9 @@
     api = window.pywebview.api;
     state = await api.state();
     refreshPills();
-    $('#hotkey-hint').textContent = `${state.hotkey.toUpperCase()} 或鼠标碰屏幕右边缘呼出我`;
+    refreshEffort();
+    $('#hotkey-hint').textContent = `${state.hotkey.toUpperCase()} 或鼠标碰屏幕右边缘呼出我${state.voice_hotkey ? ` · ${state.voice_hotkey.toUpperCase()} 开口指挥我` : ''}`;
+    $('#btn-voice').title = `语音操控：开口说话，实时指挥 Bot 操作电脑${state.voice_hotkey ? `（${state.voice_hotkey.toUpperCase()}）` : ''}`;
     setPin(state.pinned);
     applyLook(state.look);
     loadAvatar();

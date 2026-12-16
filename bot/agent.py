@@ -147,6 +147,7 @@ class BotSession:
         self.session_id: str | None = None
         self.busy = False
         self._always: set[str] = set()
+        self._effort = cfg.effort
         self._streamed = False
         DATA_DIR.mkdir(exist_ok=True)
         self._log = open(DATA_DIR / "bot.log", "a", encoding="utf-8")
@@ -154,6 +155,7 @@ class BotSession:
     # ------------------------------------------------------------ 生命周期
     def _options(self, resume: str | None) -> ClaudeAgentOptions:
         mcp = {"desktop": desktop_server(), "phone": phone_server(), "server": server_server(), **(self.cfg.extra_mcp_servers or {})}
+        self._effort = self.cfg.effort   # 这个连接用的思考深度（之后滑块改了，下一句话前要重连才生效）
         return ClaudeAgentOptions(
             model=self.cfg.model,
             effort=self.cfg.effort,
@@ -173,14 +175,17 @@ class BotSession:
             stderr=self._on_stderr,
         )
 
-    async def start(self, resume: str | None = None) -> None:
+    async def start(self, resume: str | None = None, quiet: bool = False) -> None:
+        """quiet：悄悄重连同一个对话（换思考深度时用），界面状态不动，「本次对话都允许」也保留。"""
         await self.stop()
-        self.emit({"type": "status", "state": "connecting"})
-        self._always.clear()
+        if not quiet:
+            self.emit({"type": "status", "state": "connecting"})
+            self._always.clear()
         self.client = ClaudeSDKClient(self._options(resume))
         await self.client.connect()
         self.session_id = resume
-        self.emit({"type": "status", "state": "idle"})
+        if not quiet:
+            self.emit({"type": "status", "state": "idle"})
 
     async def stop(self) -> None:
         if self.client:
@@ -204,11 +209,14 @@ class BotSession:
         if self.busy:
             self.emit({"type": "error", "message": "上一个任务还在进行，可以先点「停止」。"})
             return
-        if not self.client:
-            await self.start()
         self.busy = True
         self.emit({"type": "status", "state": "thinking"})
         try:
+            if not self.client:
+                await self.start(quiet=True)
+            elif self.cfg.effort != self._effort:
+                # 思考深度是连接时定的，中途改不了：带着同一个对话重连一次（约半秒），这一句就按新的深度来
+                await self.start(resume=self.session_id, quiet=True)
             await self.client.query(text)
             async for msg in self.client.receive_response():
                 self._handle(msg)

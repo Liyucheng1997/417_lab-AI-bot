@@ -46,7 +46,8 @@ MAX_W, MAX_H = 384, 132
 
 LABELS = {
     "screenshot": "截图", "click": "点击", "type_text": "输入文字", "press_keys": "按键", "scroll": "滚动",
-    "drag": "拖动", "move_mouse": "移动鼠标", "open": "打开软件", "list_windows": "查看窗口",
+    "drag": "拖动", "move_mouse": "移动鼠标", "open": "打开", "list_windows": "查看窗口",
+    "click_text": "点击", "ask_bot": "交给主 Bot",
     "focus_window": "切换窗口", "inspect_window": "读取界面", "click_element": "点击控件",
     "get_clipboard": "读剪贴板", "set_clipboard": "写剪贴板", "wait": "等待", "list_apps": "查找软件",
     "list_processes": "查看进程", "screen_info": "屏幕信息", "find_files": "找文件", "PowerShell": "运行命令",
@@ -138,7 +139,7 @@ class Media:
         props = await pick.try_get_media_properties_async()
         status = pick.get_playback_info().playback_status
         tl = pick.get_timeline_properties()
-        title = (props.title or "").strip()
+        title = " ".join((props.title or "").split())  # 有的网页标题带换行，量不了文字宽度，整个岛就画不出来
         if not title:
             if self.info is not None:
                 self.info = None
@@ -156,7 +157,7 @@ class Media:
         if self._art_key != key:
             self._art_key = key
             art = await self._read_art(props)
-        info = {"title": title, "artist": (props.artist or "").strip(), "playing": status == 4,
+        info = {"title": title, "artist": " ".join((props.artist or "").split()), "playing": status == 4,
                 "pos": max(0.0, min(pos, dur or pos)), "dur": dur, "at": time.perf_counter(),
                 "app": pick.source_app_user_model_id, "art": art}
         old = self.info
@@ -244,6 +245,13 @@ class Island:
         self.work: dict | None = None         # {"since", "label", "summary"}
         self.perm: dict | None = None
         self.flash: dict | None = None        # {"ok", "text", "until"}
+        self.voice: dict | None = None        # 语音操控开着时的状态（session.Voice 推过来的）
+        self.voice_level = 0.0                # 麦克风音量 0–1（麦克风线程直接写）
+        self._lv = 0.0
+        self._vw = None
+        self._mq = None                       # 正在滚动的那行字：（文字, 从什么时候开始）
+        self._hold_cache = None
+        self._scrolling = False
         self.media = Media(self._dirty)
         # 动画
         w, h, r = self._layout_size("line")
@@ -291,7 +299,17 @@ class Island:
     def on_event(self, ev: dict) -> None:
         t = ev.get("type")
         now = time.perf_counter()
-        if t == "status":
+        if t == "voice":
+            if not ev.get("active"):
+                self.voice = None
+            else:
+                old = self.voice or {}
+                v = dict(ev)
+                # 「刚做了什么」「刚回了什么」只显示几秒：记下它们是什么时候变的
+                v["label_at"] = old.get("label_at", 0) if ev.get("label") == old.get("label") else now
+                v["reply_at"] = old.get("reply_at", 0) if ev.get("reply") == old.get("reply") else now
+                self.voice = v
+        elif t == "status":
             if ev["state"] == "thinking":
                 if not self.work:
                     self.work = {"since": now, "label": "思考中", "summary": ""}
@@ -309,6 +327,8 @@ class Island:
                 self.work["label"], self.work["summary"] = "正在回复", ""
         elif t == "permission":
             self.perm = ev
+        elif t == "permission_done":   # 语音助手问的确认已经有了答复
+            self.perm = None
         elif t == "tool_result":
             self.perm = None
         elif t == "result":
@@ -364,7 +384,9 @@ class Island:
             return 112, 7, 3.5
         if mode == "compact":
             return self._compact_w(), 34, 17
-        return {"idle_x": (380, 82, 30), "bot_x": (372, 92, 30), "music_x": (372, 128, 32),
+        if mode == "voice":
+            return self._voice_w(), 36, 18
+        return {"idle_x": (380, 82, 30), "voice_x": (372, 92, 30), "bot_x": (372, 92, 30), "music_x": (372, 128, 32),
                 "alert": (340, 54, 27), "flash": (300, 44, 22)}[mode]
 
     def _compact_w(self) -> float:
@@ -388,10 +410,113 @@ class Island:
             return max(150, 6 + 24 + 9 + tw + 12 + 20 + 14)
         return 150
 
+    # ------------------------------------------------------------ 语音操控
+    def _voice_line(self, now: float) -> tuple[str, bool, str]:
+        """语音状态显示成什么：（文字, 是否用主色, 左边画什么）。"""
+        line, strong, kind = self._voice_pick(now)
+        return " ".join(str(line).split()), strong, kind   # 回复里可能有换行：压成一行
+
+    def _voice_pick(self, now: float) -> tuple[str, bool, str]:
+        v = self.voice or {}
+        if v.get("confirm"):
+            return f"{v['confirm']}：说「可以」或「不行」", True, "alert"
+        if v.get("hearing"):
+            return v.get("text") or "…", True, "hear"
+        state = v.get("state")
+        if state == "loading":
+            return "正在准备…", False, "spin"
+        if state == "thinking":
+            return v.get("text") or "…", False, "spin"
+        if state == "acting":
+            return v.get("label") or "正在操作", True, "spin"
+        # 回复至少留 5 秒；长的要留到滚完再多停一会儿
+        if v.get("reply") and (v.get("speaking") or now - v.get("reply_at", 0) < self._reply_hold(v["reply"])):
+            return v["reply"], True, "say" if v.get("speaking") else "idle"
+        if v.get("label") and now - v.get("label_at", 0) < 1.8:
+            return v["label"], True, "ok"
+        return "在听，直接说", False, "idle"
+
+    def _voice_w(self) -> float:
+        line = self._voice_line(time.perf_counter())[0]
+        if not self._vw or self._vw[0] != line:
+            d = ImageDraw.Draw(Image.new("L", (1, 1)))
+            self._vw = (line, min(380.0, max(170.0, 44 + d.textlength(line, font=self.f_text) / self.s + 18)))
+        return self._vw[1]
+
+    def _voice_icon(self, img, x, cy, kind, now) -> None:
+        s = self.s
+        if kind == "spin":
+            self._spinner(img, x + 10 * s, cy, 9 * s, now)
+        elif kind in ("ok", "alert"):
+            self._fill(img, "ellipse", x + 1 * s, cy - 9 * s, 18 * s, 18 * s, GREEN if kind == "ok" else ORANGE)
+            ImageDraw.Draw(img).text((x + 10 * s, cy), "\ue73e" if kind == "ok" else "\ue7ba", font=self.f_icon_small,
+                                     fill=(255, 255, 255), anchor="mm")
+        else:  # 五根小柱子：听的时候跟着音量跳，念的时候自己跳，空闲时轻轻呼吸
+            self._lv = max(self.voice_level, self._lv * 0.72)
+            bw, gap = max(2, round(2.6 * s)), round(2.2 * s)
+            for i, weight in enumerate((0.55, 0.85, 1.0, 0.8, 0.5)):
+                if kind == "say":
+                    v = 0.3 + 0.7 * abs(math.sin(now * (3.1 + i * 0.9) + i * 1.7))
+                elif kind == "hear" or self._lv > 0.06:
+                    v = 0.22 + min(1.0, self._lv * 1.5) * weight * (0.6 + 0.4 * abs(math.sin(now * 11 + i * 1.3)))
+                else:
+                    v = 0.2 + 0.05 * math.sin(now * 2.2 + i * 0.8)
+                bh = max(bw, round(18 * s * min(1.0, v)))
+                self._fill(img, "rrect", x + i * (bw + gap), cy - bh / 2, bw, bh, ORANGE,
+                           1.0 if kind in ("hear", "say") else 0.6, r=bw / 2)
+
+    # 一行放不下的文字自己往左滚：先停 1 秒让人看清开头 → 按念的速度滚到头 → 停住。两端淡出。
+    MQ_HOLD = 1.0      # 开头停多久（秒）
+    MQ_SPEED = 62.0    # 每秒滚多少逻辑像素（13 号字大约每秒 4.5 个字，和朗读的语速差不多）
+    MQ_MAXW = 380 - 58  # 语音胶囊最宽时，文字能占的宽度（逻辑像素）
+
+    def _reply_hold(self, text: str) -> float:
+        """这句回复要在岛上留多少秒。"""
+        if not self._hold_cache or self._hold_cache[0] != text:
+            line = " ".join(str(text).split())
+            tw = ImageDraw.Draw(Image.new("L", (1, 1))).textlength(line, font=self.f_text) / self.s
+            over = max(0.0, tw - self.MQ_MAXW)
+            self._hold_cache = (text, 5.0 if not over else self.MQ_HOLD + over / self.MQ_SPEED + 2.5)
+        return self._hold_cache[1]
+
+    def _marquee(self, img, d, x, cy, text: str, font, fill, maxw: float, now: float) -> None:
+        tw = d.textlength(text, font=font)
+        if tw <= maxw:
+            d.text((x, cy), text, font=font, fill=fill, anchor="lm")
+            return
+        if not self._mq or self._mq[0] != text:
+            self._mq = (text, now)   # 换了一句：从头开始滚
+        s = self.s
+        over = tw - maxw
+        off = min(over, max(0.0, (now - self._mq[1] - self.MQ_HOLD) * self.MQ_SPEED * s))
+        if off < over:
+            self._scrolling = True   # 还没滚完：这段时间画得勤一点，滚动才顺
+        w, h = max(1, round(maxw)), round(font.size * 1.7)
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).text((-off, h / 2), text, font=font, fill=255, anchor="lm")
+        fade = min(w // 3, round(16 * s))
+        ramp = np.ones(w, dtype=np.float32)
+        if off > 0:
+            ramp[:fade] = np.linspace(0, 1, fade)
+        if off < over:
+            ramp[-fade:] = np.linspace(1, 0, fade)
+        mask = Image.fromarray((np.asarray(mask, dtype=np.float32) * ramp[None, :]).astype(np.uint8), "L")
+        img.paste(Image.new("RGBA", (w, h), tuple(fill) + (255,)), (round(x), round(cy - h / 2)), mask)
+
+    def _fit_tail(self, d, text: str, font, maxw: float) -> str:
+        """太长时留下最后那部分（正在说的话，后面的字才是新的）。"""
+        if d.textlength(text, font=font) <= maxw:
+            return text
+        while text and d.textlength("…" + text, font=font) > maxw:
+            text = text[1:]
+        return "…" + text
+
     def _pick_mode(self, now: float) -> str:
         if self.flash and now > self.flash["until"]:
             self.flash = None
         m = self.media.info
+        if self.voice:
+            return "voice_x" if self.expanded else "voice"
         if self.perm:
             return "alert"
         if self.flash:
@@ -533,6 +658,7 @@ class Island:
         img.paste(Image.new("RGBA", (w, h), color + (255,)), (x, y), m)
 
     def _fit(self, d, text: str, font, maxw: float) -> str:
+        text = " ".join(str(text).split())  # 带换行的文字量不了宽度
         if d.textlength(text, font=font) <= maxw:
             return text
         while text and d.textlength(text + "…", font=font) > maxw:
@@ -625,11 +751,31 @@ class Island:
             d.text((ox + 24 * s, oy + 36 * s), t.strftime("%H:%M"), font=self.f_clock, fill=ink, anchor="ls")
             wk = "一二三四五六日"[t.weekday()]
             d.text((ox + 25 * s, oy + 58 * s), f"{t.month}月{t.day}日 周{wk}", font=self.f_small, fill=sub, anchor="ls")
-            for i, (glyph, label, action) in enumerate([("\ue99a", "问 Bot", "panel"), ("\ue70f", "随手记", "note"),
-                                                        ("\ue721", "搜文件", "search"), ("\ue8ea", "投屏", "phone")]):
-                bx = ox + W - (40 + (3 - i) * 58) * s
-                self._button(img, bx, oy + 33 * s, 19 * s, glyph, action)
+            for i, (glyph, label, action) in enumerate([("\ue99a", "问 Bot", "panel"), ("\ue720", "语音", "voice"),
+                                                        ("\ue70f", "随手记", "note"), ("\ue721", "搜文件", "search"),
+                                                        ("\ue8ea", "投屏", "phone")]):
+                bx = ox + W - (34 + (4 - i) * 50) * s
+                self._button(img, bx, oy + 33 * s, 18 * s, glyph, action)
                 d.text((bx, oy + 66 * s), label, font=self.f_tiny, fill=sub, anchor="mm")
+        elif mode == "voice":
+            cy = oy + H / 2
+            line, strong, kind = self._voice_line(now)
+            self._voice_icon(img, ox + 13 * s, cy, kind, now)
+            if kind == "hear":   # 正在说的话：放不下就只留最后那部分
+                d.text((ox + 44 * s, cy), self._fit_tail(d, line, self.f_text, W - 58 * s), font=self.f_text,
+                       fill=ink, anchor="lm")
+            else:                # 其余的（尤其是回复）：放不下就自己往左滚
+                self._marquee(img, d, ox + 44 * s, cy, line, self.f_text, ink if strong else sub, W - 58 * s, now)
+        elif mode == "voice_x":
+            line, strong, kind = self._voice_line(now)
+            self._voice_icon(img, ox + 20 * s, oy + 30 * s, kind, now)
+            d.text((ox + 52 * s, oy + 30 * s), "语音操控", font=self.f_title, fill=ink, anchor="lm")
+            tw = d.textlength("语音操控", font=self.f_title)
+            d.text((ox + 52 * s + tw + 10 * s, oy + 30 * s), "连按两下 Esc 结束", font=self.f_small, fill=sub,
+                   anchor="lm")
+            self._marquee(img, d, ox + 20 * s, oy + 66 * s, line, self.f_text, ink if strong else sub, W - 84 * s, now)
+            self._button(img, ox + W - 34 * s, oy + 46 * s, 17 * s, "\ue71a", "voice", font=self.f_icon_small,
+                         filled=True)
         elif mode == "bot_x":
             w = self.work or {"since": now, "label": "", "summary": ""}
             self._spinner(img, ox + 30 * s, oy + 30 * s, 11 * s, now)
@@ -691,6 +837,7 @@ class Island:
     def _frame(self, now: float) -> None:
         s = self.s
         self.buttons = []
+        self._scrolling = False
         pl, pt, pr, pb = self._pill_rect()
         M = round(MARGIN * s)
         box = (max(self.cap_x, pl - M), self.cap_y, min(self.cap_x + self.cap_w, pr + M),
@@ -716,7 +863,8 @@ class Island:
     def _animated(self, now: float) -> bool:
         """内容里有没有在动的东西（转圈、音乐柱、进度条、时钟）。"""
         m = self.media.info
-        return self.mode in ("bot_x", "music_x") or (self.mode == "compact" and (self.work or (m and m["playing"])))
+        return self.mode in ("bot_x", "music_x", "voice", "voice_x") \
+            or (self.mode == "compact" and (self.work or (m and m["playing"])))
 
     # ------------------------------------------------------------ 定时器
     def _tick(self) -> None:
@@ -746,7 +894,9 @@ class Island:
             if fgr != self.cap_fg:
                 self.cap_fg = fgr
                 self.cap_t = 0
-        want = self.enabled and not self.suspended and not (self.fullscreen and not self.perm)
+        # 语音操控开着时一定显示（它是语音的「屏幕」：听到了什么、在做什么都在这里）
+        want = (self.enabled or bool(self.voice)) and not self.suspended \
+            and not (self.fullscreen and not self.perm and not self.voice)
         if not want:
             if self.shown:
                 user32.ShowWindow(self.hwnd, 0)
@@ -799,7 +949,8 @@ class Island:
             except Exception as e:
                 print("灵动岛：截取背景失败：", e)
         fade_in = now - self.mode_t < 0.3
-        anim = self._animated(now) and now - self.last_anim > 1 / 12
+        # 平时一秒画 12 帧就够（转圈、音乐柱）；有文字在滚动时画 30 帧，不然一顿一顿的
+        anim = self._animated(now) and now - self.last_anim > (1 / 30 if self._scrolling else 1 / 12)
         if anim:
             self.last_anim = now
         if moving or fade_in or anim or self.dirty or now - self.last_frame > 1.0:
@@ -813,7 +964,7 @@ class Island:
                 self.shown = True
         # 定时器：形状在动 / 鼠标在附近时 15ms 一跳，平时 40ms（省电）
         near = abs(x - self.cx) < 260 * self.s and y < self.top + 170 * self.s
-        interval = 15 if (moving or fade_in or self.hover or near) else 40
+        interval = 15 if (moving or fade_in or self.hover or near or self._scrolling) else 40
         if interval != self.interval:
             self.interval = interval
             user32.SetTimer(self.hwnd, 1, interval, None)
@@ -828,7 +979,7 @@ class Island:
             self.media.control(action)
             return
         if action is None:  # 点在胶囊本身
-            if self.mode in ("compact", "line"):
+            if self.mode in ("compact", "line", "voice"):
                 self.expanded, self.dirty = True, True
                 return
             if self.mode == "music_x":

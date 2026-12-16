@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import ctypes
+import ctypes.wintypes
 import io
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Annotated, Any, Callable
@@ -79,6 +82,27 @@ def _pointer(x: int, y: int) -> None:
             pass
 
 
+# Bot 自己在动鼠标的时间段。语音操控靠它区分「Bot 移的」和「主人移的」（主人一动鼠标就把控制权交还）
+_pointer_busy = 0
+_pointer_last = 0.0
+
+
+@contextlib.contextmanager
+def pointer_action():
+    global _pointer_busy, _pointer_last
+    _pointer_busy += 1
+    try:
+        yield
+    finally:
+        _pointer_busy -= 1
+        _pointer_last = time.monotonic()
+
+
+def pointer_quiet(seconds: float = 0.4) -> bool:
+    """Bot 这会儿没在动鼠标（上一次动完也过了 seconds 秒）。"""
+    return _pointer_busy == 0 and time.monotonic() - _pointer_last > seconds
+
+
 # ---------------------------------------------------------------- 截图
 
 def _guard(on: bool) -> None:
@@ -89,9 +113,22 @@ def _guard(on: bool) -> None:
             pass
 
 
-def _grab(monitor: int) -> tuple[str, str]:
+def _grab(monitor: int, mark_cursor: bool = False, quality: int = 85) -> tuple[str, str]:
+    """monitor=-1：前台窗口所在的显示器。mark_cursor：在鼠标位置画一个洋红色圆圈（语音里的「这个」指哪儿）。"""
     with mss.mss() as sct:
         mons = sct.monitors  # [0] 是所有屏幕拼起来的虚拟屏
+        if monitor == -1:
+            monitor = 1
+            try:
+                rect = ctypes.wintypes.RECT()
+                ctypes.windll.user32.GetWindowRect(ctypes.windll.user32.GetForegroundWindow(), ctypes.byref(rect))
+                cx, cy = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+                for i, m in enumerate(mons[1:], 1):
+                    if m["left"] <= cx < m["left"] + m["width"] and m["top"] <= cy < m["top"] + m["height"]:
+                        monitor = i
+                        break
+            except Exception:
+                pass
         mon = mons[monitor] if 0 <= monitor < len(mons) else mons[1]
         _guard(True)
         try:
@@ -102,10 +139,19 @@ def _grab(monitor: int) -> tuple[str, str]:
     scale = max(img.width, img.height) / MAX_SHOT_EDGE
     scale = max(scale, 1.0)
     if scale > 1.0:
-        img = img.resize((round(img.width / scale), round(img.height / scale)), Image.LANCZOS)
+        img = img.resize((round(img.width / scale), round(img.height / scale)),
+                         Image.LANCZOS if quality >= 80 else Image.BILINEAR)
     shot.left, shot.top, shot.scale = mon["left"], mon["top"], scale
+    if mark_cursor:
+        from PIL import ImageDraw
+        px, py = pyautogui.position()
+        x, y = _to_shot(px, py)
+        if 0 <= x < img.width and 0 <= y < img.height:
+            d = ImageDraw.Draw(img)
+            d.ellipse((x - 14, y - 14, x + 14, y + 14), outline=(255, 0, 200), width=3)
+            d.ellipse((x - 2, y - 2, x + 2, y + 2), fill=(255, 0, 200))
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=85)
+    img.save(buf, format="JPEG", quality=quality)
     info = (f"截图尺寸 {img.width}x{img.height}（显示器 {monitor}，屏幕实际 {mon['width']}x{mon['height']}）。"
             f"之后的鼠标坐标请直接用这张图里的像素坐标。")
     return base64.b64encode(buf.getvalue()).decode(), info
@@ -144,8 +190,9 @@ async def cursor_position(args):
 async def click(args):
     x, y = _to_screen(args["x"], args["y"])
     _pointer(x, y)
-    await asyncio.to_thread(pyautogui.click, x, y, clicks=int(args.get("clicks") or 1),
-                            interval=0.08, button=args.get("button") or "left")
+    with pointer_action():
+        await asyncio.to_thread(pyautogui.click, x, y, clicks=int(args.get("clicks") or 1),
+                                interval=0.08, button=args.get("button") or "left")
     return _text(f"已在 ({args['x']},{args['y']}) 点击")
 
 
@@ -153,7 +200,8 @@ async def click(args):
 async def move_mouse(args):
     x, y = _to_screen(args["x"], args["y"])
     _pointer(x, y)
-    await asyncio.to_thread(pyautogui.moveTo, x, y, duration=0.15)
+    with pointer_action():
+        await asyncio.to_thread(pyautogui.moveTo, x, y, duration=0.15)
     return _text("已移动")
 
 
@@ -167,7 +215,8 @@ async def drag(args):
     def run():
         pyautogui.moveTo(x1, y1, duration=0.1)
         pyautogui.dragTo(x2, y2, duration=0.5, button="left")
-    await asyncio.to_thread(run)
+    with pointer_action():
+        await asyncio.to_thread(run)
     return _text("已拖动")
 
 
@@ -180,7 +229,8 @@ async def scroll(args):
     def run():
         pyautogui.moveTo(x, y)
         pyautogui.scroll(int(args["amount"]) * 120)
-    await asyncio.to_thread(run)
+    with pointer_action():
+        await asyncio.to_thread(run)
     return _text("已滚动")
 
 
@@ -330,8 +380,77 @@ async def click_element(args):
         return _text("编号无效，请先调用 inspect_window", error=True)
     e = _elements[i]
     _pointer(e["cx"], e["cy"])
-    await asyncio.to_thread(pyautogui.click, e["cx"], e["cy"], clicks=int(args.get("clicks") or 1), interval=0.08)
+    with pointer_action():
+        await asyncio.to_thread(pyautogui.click, e["cx"], e["cy"], clicks=int(args.get("clicks") or 1), interval=0.08)
     return _text(f"已点击「{e['name']}」")
+
+
+# 按名字直接找控件：让系统在窗口的控件树里搜（几十毫秒），不用把整棵树读出来
+_CONTAINERS = {50030, 50032, 50033}          # 文档 / 窗口 / 面板：名字里碰巧有这个词也不是要点的东西
+_CLICKABLE = {50000, 50002, 50003, 50005, 50007, 50011, 50013, 50019, 50024, 50031}
+
+
+def _find_by_name(text: str) -> dict | None:
+    import uiautomation as auto
+    import uiautomation.uiautomation as raw
+    squash = lambda s: "".join(str(s).split()).lower()  # noqa: E731
+    want = squash(text)
+    with auto.UIAutomationInitializerInThread():
+        ui = raw._AutomationClient.instance().IUIAutomation
+        root = auto.ControlFromHandle(ctypes.windll.user32.GetForegroundWindow())
+        if not root or not want:
+            return None
+        cond = ui.CreatePropertyConditionEx(auto.PropertyId.NameProperty, text, 3)  # 不分大小写 + 包含即可
+        found = root.Element.FindAll(4, cond)  # TreeScope_Descendants
+        best = None
+        for i in range(min(found.Length, 80)):
+            try:
+                e = found.GetElement(i)
+                kind = e.CurrentControlType
+                if e.CurrentIsOffscreen or kind in _CONTAINERS:
+                    continue
+                r = e.CurrentBoundingRectangle
+                w, h = r.right - r.left, r.bottom - r.top
+                name = e.CurrentName or ""
+            except Exception:
+                continue
+            n = squash(name)
+            if w <= 0 or h <= 0 or len(n) > len(want) * 4 + 12:  # 一大段正文里出现这个词：不算
+                continue
+            # 名字完全一样的优先，其次是按钮这类可点的，再其次名字短的
+            rank = (0 if n == want else 1 if n.startswith(want) else 2, 0 if kind in _CLICKABLE else 1, len(n))
+            if best is None or rank < best[0]:
+                best = (rank, {"cx": (r.left + r.right) // 2, "cy": (r.top + r.bottom) // 2, "name": name})
+        return best[1] if best else None
+
+
+def find_by_name(text: str, timeout: float = 2.0) -> dict | None:
+    """在前台窗口里找名字包含 text 的控件，返回中心点（屏幕坐标）。超时 / 找不到返回 None。"""
+    box: list = []
+
+    def run():
+        try:
+            box.append(_find_by_name(text))
+        except Exception:
+            box.append(None)
+    t = threading.Thread(target=run, daemon=True, name="find-by-name")
+    t.start()
+    t.join(timeout)
+    return box[0] if box else None
+
+
+@tool("click_text", "按名字点击前台窗口里的按钮、菜单、链接、选项、标签页（不用先截图找坐标，最快也最准）。"
+      "text 写界面上显示的文字，可以只写一部分，如「发送」「文件」「确定」。找不到会报错，这时再看截图用 click。",
+      {"text": str, "button": Annotated[str, "left/right，默认 left"], "clicks": Annotated[int, "1 或 2，默认 1"]})
+async def click_text(args):
+    hit = await asyncio.to_thread(find_by_name, str(args["text"]).strip())
+    if not hit:
+        return _text(f"前台窗口里没找到名字包含「{args['text']}」的控件。看截图用 click 点坐标，或换个说法。", error=True)
+    _pointer(hit["cx"], hit["cy"])
+    with pointer_action():
+        await asyncio.to_thread(pyautogui.click, hit["cx"], hit["cy"], clicks=int(args.get("clicks") or 1),
+                                interval=0.08, button=args.get("button") or "left")
+    return _text(f"已点击「{hit['name'][:40]}」")
 
 
 # ---------------------------------------------------------------- 剪贴板
@@ -372,6 +491,60 @@ def _find_shortcut(name: str) -> Path | None:
     return best
 
 
+def top_windows() -> set[int]:
+    """现在有哪些看得见的顶层窗口。"""
+    import win32con
+    import win32gui
+    out: set[int] = set()
+
+    def each(hwnd, _):
+        try:
+            if (win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd)
+                    and not win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOOLWINDOW):
+                l, t, r, b = win32gui.GetWindowRect(hwnd)
+                if r - l > 200 and b - t > 100:
+                    out.add(hwnd)
+        except Exception:
+            pass
+        return True
+    win32gui.EnumWindows(each, None)
+    return out
+
+
+def raise_new_window(before: set[int], timeout: float = 4.0) -> None:
+    """Bot 是后台程序，它启动的软件 Windows 不一定给放到最前面：等新窗口出现，把它拉到前台。"""
+    import win32api
+    import win32con
+    import win32gui
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        time.sleep(0.1)
+        new = top_windows() - before
+        if not new:
+            continue
+        hwnd = next(iter(new))
+        if win32gui.GetForegroundWindow() not in new:
+            win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)  # 按一下 Alt，系统才允许切前台
+            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+        return
+
+
+def open_front(target: str) -> str:
+    """打开，并确保新窗口出现在最前面。"""
+    before = top_windows()
+    if target.startswith("shell:"):
+        os.startfile(target)   # shell:AppsFolder\… 这类只能交给资源管理器
+        msg = f"已打开 {target}"
+    else:
+        msg = _open(target)
+    threading.Thread(target=raise_new_window, args=(before,), daemon=True, name="raise-window").start()
+    return msg
+
+
 def _open(target: str) -> str:
     t = target.strip().strip('"')
     if t.startswith(("http://", "https://", "mailto:", "ms-settings:")) or os.path.exists(t):
@@ -393,7 +566,7 @@ def _open(target: str) -> str:
       "会自动在开始菜单和桌面快捷方式里查找；也可以写完整路径或 https 网址。",
       {"target": str})
 async def open_target(args):
-    msg = await asyncio.to_thread(_open, args["target"])
+    msg = await asyncio.to_thread(open_front, args["target"])
     await asyncio.sleep(1.0)
     return _text(msg + "。软件启动需要时间，可以 wait 一下再截图确认。")
 
@@ -484,6 +657,22 @@ async def claude_usage(args):
     return _text("\n".join(parts))
 
 
-ALL_TOOLS = [find_files, claude_usage, screenshot, screen_info, cursor_position, click, move_mouse, drag, scroll, type_text,
-             press_keys, list_windows, focus_window, inspect_window, click_element, get_clipboard,
+ALL_TOOLS = [find_files, claude_usage, screenshot, screen_info, cursor_position, click, click_text, move_mouse, drag,
+             scroll, type_text, press_keys, list_windows, focus_window, inspect_window, click_element, get_clipboard,
              set_clipboard, open_target, list_apps, wait, list_processes]
+# 语音操控用的精简工具集：工具少，模型起步更快
+VOICE_TOOLS = [screenshot, click, click_text, move_mouse, drag, scroll, type_text, press_keys, focus_window,
+               inspect_window, click_element, get_clipboard, set_clipboard, open_target, list_apps, wait, find_files]
+
+
+def screen_context() -> str:
+    """一行文字说清屏幕上有什么：前台窗口 + 其他窗口（语音操控每句话都附上，省一次工具调用）。"""
+    try:
+        ws = _windows()
+    except Exception:
+        return ""
+    skip = {"灵动岛", "我的 AI Bot", "Program Manager", "Settings", "设置", "Nahimic", "Windows 输入体验",
+            "Windows Input Experience"}  # 自己的窗口和系统的隐形窗口
+    front = next((w.title for w in ws if w.isActive), "")
+    others = [w.title[:40] for w in ws if not w.isActive and not w.isMinimized and w.title not in skip][:8]
+    return f"前台窗口：「{front[:60] or '桌面'}」；其他打开的窗口：" + ("｜".join(others) or "无")

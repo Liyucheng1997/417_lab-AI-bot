@@ -54,6 +54,17 @@ class Config:
     phone_on_top: bool = False
     phone_max_size: int = 0
     phone_keyboard: str = "sdk"
+    voice_hotkey: str = "ctrl+alt+v"
+    voice_model: str = "claude-opus-5-5"
+    voice_effort: str = "medium"
+    voice_reply: bool = True
+    voice_language: str = "zh"
+    voice_mic: str = ""
+    voice_ignore_pc_audio: bool = True
+    voice_tts: str = "edge"
+    voice_edge_voice: str = "zh-CN-XiaoxiaoNeural"
+    voice_tts_voice: str = ""
+    voice_idle_minutes: float = 5
 
     @property
     def work_dir(self) -> str:
@@ -72,6 +83,8 @@ class Config:
             cfg.permission_policy = "smart"
         if cfg.effort not in EFFORTS:
             cfg.effort = "high"
+        if cfg.voice_effort not in EFFORTS:
+            cfg.voice_effort = "medium"
         return cfg
 
     def save_keys(self, **updates) -> None:

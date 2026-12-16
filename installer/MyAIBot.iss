@@ -93,6 +93,7 @@ Type: files; Name: "{userstartup}\{#AppName}.vbs"
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\sop\bin\logs"
 Type: filesandordirs; Name: "{app}\phone"
+Type: filesandordirs; Name: "{app}\voice"
 
 [Code]
 function IsUpdate: Boolean;

@@ -19,6 +19,7 @@ hiddenimports = (
     + collect_submodules("sherpa_onnx") + ["sounddevice", "_sounddevice_data", "win32com.client", "pythoncom"]
     + collect_submodules("edge_tts") + ["soundfile", "_soundfile_data", "aiohttp", "certifi"]
     + collect_submodules("livekit.rtc") + ["soundcard", "soundcard.mediafoundation", "cffi", "_cffi_backend"]
+    + collect_submodules("pypinyin")  # 语音操控：口令按读音匹配（拼音表是包里的几个大 .py）
     + ["pystray._win32", "clr", "win32timezone", "win32cred", "comtypes.stream",
        "win32file", "win32clipboard", "win32com.shell", "win32com.shell.shellcon",
        "qrcode.image.pil", "paramiko", "nacl", "bcrypt"]

@@ -26,6 +26,7 @@ JUNK = {"嗯", "啊", "呃", "额", "哦", "噢", "唉", "哎", "诶", "欸", "�
         "yeah", "oh", "uh", "um", "i", "the", "a", "you"}
 SINGLE_OK = set("停行好对不是等别")   # 一个字也算数的话
 CONFIRM_HINT = "可以的话说可以，不要就说不行。"
+WARM = ["好了。", "好的。", CONFIRM_HINT]   # 最常说的几句先合成好，到时候立刻出声
 
 
 def _join(a: str, b: str) -> str:
@@ -77,6 +78,8 @@ class Voice:
         self.local = Local()
         self.listener = None
         self.agent = None
+        self.tidy = None            # 把听到的话整理通顺的小模型（只管面板上怎么显示）
+        self._said = 0              # 面板上第几条「主人说的话」
         self.speaker: tts.Speaker | None = None
         self.active = False
         self.state = "off"          # off / loading / listening / thinking / acting
@@ -99,7 +102,31 @@ class Voice:
     def status(self) -> dict:
         return {"active": self.active, "model": models.available(), "mb": models.TOTAL_MB,
                 "downloading": self._downloading, "reply": bool(self.cfg.voice_reply),
-                "ignore_pc": bool(self.cfg.voice_ignore_pc_audio)}
+                "ignore_pc": bool(self.cfg.voice_ignore_pc_audio), "sound": self.sound(),
+                "sounds": [*((k, v, "女声" if k in tts.FEMALE else "男声") for k, v in tts.VOICES.items()),
+                           ("system", "Windows 自带", "离线，比较机械")]}
+
+    def sound(self) -> str:
+        """现在用哪个声音念：微软在线语音的名字，或者 "system"。"""
+        return "system" if self.cfg.voice_tts == "system" else (self.cfg.voice_edge_voice or tts.EDGE_VOICE)
+
+    def set_sound(self, name: str) -> str:
+        """换一个声音念回复，换完马上念一句给主人听听。"""
+        if name == "system":
+            self.cfg.save_keys(voice_tts="system")
+        elif name in tts.VOICES:
+            self.cfg.save_keys(voice_tts="edge", voice_edge_voice=name)
+        else:
+            return self.sound()
+
+        async def apply() -> None:
+            sp = self._speaker()
+            sp.set_voice(self.cfg.voice_tts, self.cfg.voice_edge_voice)
+            sp.say("你好，这是 Windows 自带的声音。" if name == "system" else f"你好，我是{tts.VOICES[name]}。")
+            if self.active and self.cfg.voice_reply:
+                sp.warm(WARM)
+        self._call(apply)
+        return self.sound()
 
     def set_ignore_pc(self, on: bool) -> None:
         """不听电脑自己放的声音。正在语音中也马上生效。"""
@@ -161,16 +188,16 @@ class Voice:
         self._last_activity = time.monotonic()
         self._show("loading", text="", label="", reply="")
         self.local.warm()
-        if self.speaker is None:
-            self.speaker = tts.Speaker(lambda on: self.loop.call_soon_threadsafe(self._on_speaking, on),
-                                       self.cfg.voice_tts, self.cfg.voice_edge_voice, self.cfg.voice_tts_voice)
-            if self.cfg.voice_reply:
-                self.speaker.warm(["好了。", "好的。", CONFIRM_HINT])   # 最常说的几句先合成好，到时候立刻出声
+        fresh = self.speaker is None
+        if fresh and self.cfg.voice_reply:
+            self._speaker().warm(WARM)
         self.listener = Listener(self._on_stt, self.cfg.voice_language, self.cfg.voice_mic,
                                  cancel_echo=bool(self.cfg.voice_ignore_pc_audio))
         self.listener.start()               # 加载模型 + 开麦克风：第一次约 1 秒
         self.agent = VoiceAgent(self.cfg, self._on_agent, self._ask, self.delegate)
         asyncio.ensure_future(self.agent.start())   # 连 Claude 约半秒，和上面同时进行
+        if self.cfg.voice_tidy:
+            await self._start_tidy()
         self._watch_stop = threading.Event()
         threading.Thread(target=self._watch, args=(self._watch_stop,), daemon=True, name="voice-watch").start()
 
@@ -182,6 +209,7 @@ class Voice:
         self._watch_stop.set()
         listener, self.listener = self.listener, None
         agent, self.agent = self.agent, None
+        await self._stop_tidy()
         if self.speaker:
             self.speaker.stop()
         if self._perm:
@@ -194,6 +222,32 @@ class Voice:
         if agent:
             await agent.stop()
 
+    def _speaker(self) -> tts.Speaker:
+        if self.speaker is None:
+            self.speaker = tts.Speaker(lambda on: self.loop.call_soon_threadsafe(self._on_speaking, on),
+                                       self.cfg.voice_tts, self.cfg.voice_edge_voice, self.cfg.voice_tts_voice)
+        return self.speaker
+
+    async def _start_tidy(self) -> None:
+        if self.active and self.tidy is None:
+            from .tidy import Tidy
+            self.tidy = Tidy(self.cfg)
+            asyncio.ensure_future(self.tidy.start())   # 先连上，第一句就不用等
+
+    async def _stop_tidy(self) -> None:
+        tidy, self.tidy = self.tidy, None
+        if tidy:
+            asyncio.ensure_future(tidy.stop())
+
+    async def _tidy(self, said: int, text: str) -> None:
+        """和大模型同时进行：整理好了就把面板上那一条换掉。"""
+        tidy = self.tidy
+        if not tidy:
+            return
+        fixed = await tidy.fix(text)
+        if fixed and self.active:
+            self.emit({"type": "voice_fix", "id": said, "text": fixed, "raw": text})
+
     # ------------------------------------------------------------ 界面
     def _show(self, state: str | None = None, **kw) -> None:
         if state:
@@ -204,12 +258,14 @@ class Voice:
                    "speaking": self.speaking, "text": self.text, "label": self.label, "reply": self.reply,
                    "confirm": (self._perm or {}).get("reason") if self._perm else None})
 
-    def _log(self, role: str, text: str) -> None:
-        """面板里留一条记录：user = 主人说的，bot = 回复，local = 本机直接做掉的，note = 提示。"""
-        self.emit({"type": "voice_log", "role": role, "text": text})
+    def _log(self, role: str, text: str) -> int:
+        """面板里留一条记录：user = 主人说的，bot = 回复，local = 本机直接做掉的，note = 提示。返回这一条的编号。"""
+        self._said += 1
+        self.emit({"type": "voice_log", "role": role, "text": text, "id": self._said})
+        return self._said
 
     def _say(self, text: str) -> None:
-        if self.cfg.voice_reply and self.speaker and self.speaker.ok:
+        if self.cfg.voice_reply and self._speaker().ok:
             self.speaker.say(text)
 
     def _mute(self, seconds: float) -> None:
@@ -313,7 +369,7 @@ class Voice:
             if it and it.kind != "control" and self.cfg.permission_policy == "strict":
                 it = None   # 「每步确认」模式：不走本机直通，全部交给模型，由它逐步请示
             self._expect_until = 0.0
-            self._log("user", text)
+            said = self._log("user", text)
             if it and it.kind == "control":
                 if it.arg == "end":
                     await self._stop()
@@ -339,6 +395,8 @@ class Voice:
             note = "；".join(f"主人说「{said}」→ 已{did}" for at, said, did in self._recent if now - at < 30)
             self._recent.clear()
             self._show("thinking", text=text, label="", reply="")
+            if self.tidy:   # 交给模型的话才整理（本机口令已经认出来了，面板上有「已直接执行」）
+                asyncio.ensure_future(self._tidy(said, text))
             if self.agent:
                 await self.agent.ask(text, note)
 

@@ -154,7 +154,8 @@
     // ---------------- 语音操控 ----------------
     voice(ev) {
       voiceOn = !!ev.active;
-      $('#btn-voice').classList.toggle('on', voiceOn);
+      $('#btn-voice-menu').classList.toggle('live', voiceOn);
+      $('#btn-voice-menu').classList.toggle('hearing', voiceOn && !!ev.hearing);   // 你在说话时，麦克风里的「音量」跳得更高更快
       const bar = $('#voice-bar');
       bar.hidden = !voiceOn;
       if (!voiceOn) return;
@@ -171,12 +172,19 @@
       bar.classList.toggle('live', live);
     },
     voice_log(ev) {
-      if (ev.role === 'user') add(el('div', 'msg user', esc(ev.text)));
+      if (ev.role === 'user') { const m = el('div', 'msg user', esc(ev.text)); m.dataset.said = ev.id; add(m); }
       else if (ev.role === 'bot') add(el('div', 'msg bot', md(ev.text)));
       else if (ev.role === 'local') add(el('div', 'voice-chip', `已直接执行 · ${esc(ev.text)}`));
       else if (ev.role === 'note') add(el('div', 'voice-chip note', esc(ev.text)));
       else add(el('div', 'notice err', esc(ev.text)));
       toBottom();
+    },
+    voice_fix(ev) {    // 小模型把刚才那句整理通顺了：换掉显示的字，鼠标停上去能看到原话
+      const m = document.querySelector(`.msg.user[data-said="${ev.id}"]`);
+      if (!m) return;
+      m.textContent = ev.text;
+      m.title = `听到的原话：${ev.raw}`;
+      m.classList.add('tidied');
     },
     voice_task(ev) {   // 语音助手把任务转交给主 Bot
       add(el('div', 'msg user', esc(ev.text)));
@@ -314,7 +322,22 @@
     if (e.key === 'Escape') { if (busy) api.stop(); else api.hide(); }
   });
   $('#btn-send').onclick = () => (busy ? api.stop() : send());
-  $('#btn-voice').onclick = () => api && api.voice_toggle();
+  // 标题栏的语音助手按钮：开始 / 结束，加上语音相关的开关和回复用的声音（以前散在设置菜单里）
+  $('#btn-voice-menu').onclick = (e) => {
+    if (!api) return;
+    const v = state.voice || (state.voice = {});
+    const key = state.voice_hotkey ? state.voice_hotkey.toUpperCase() : '';
+    popup(e.currentTarget, [
+      { html: `<span class="menu-label menu-strong">${voiceOn ? '结束语音' : '开始语音'}</span>${key ? `<small>${esc(key)}</small>` : ''}`, run: () => api.voice_toggle() },
+      '-',
+      { label: '语音回复', hint: '做完念一句', toggle: () => !!v.reply, run: async (on) => (v.reply = await api.set_voice_reply(on)) },
+      { label: '回复的声音', hint: ((v.sounds || []).find(([id]) => id === v.sound) || [])[1] || '', sub: (v.sounds || []).map(([id, name, hint]) => ({
+        label: name, hint: hint || '', checked: id === v.sound,
+        run: async () => { v.sound = await api.set_voice_sound(id); },   // 换完会念一句试听
+      })) },
+      { label: '不听电脑的声音', hint: '放歌、放视频时', toggle: () => !!v.ignore_pc, run: async (on) => (v.ignore_pc = await api.set_voice_ignore_pc(on)) },
+    ], 'settings');   // 和设置菜单一样贴着右边
+  };
   $('#vb-end').onclick = () => api && voiceOn && api.voice_toggle();
 
   // ---------------- 欢迎页：问候 + AI 猜你想做 ----------------
@@ -406,10 +429,13 @@
     const list = state.efforts || [];
     effortRange.style.setProperty('--f', list.length > 1 ? i / (list.length - 1) : 0);
     $('#effort-label').textContent = EFFORT_NAMES[list[i]] || list[i] || '';
+    // 每一档一个小点：填了色的那一段上是白点，滑块压着的那个不画
+    [...$('#effort-dots').children].forEach((d, k) => { d.classList.toggle('in', k < i); d.classList.toggle('at', k === i); });
   }
   function refreshEffort() {
     const list = state.efforts || [];
     effortRange.max = Math.max(1, list.length - 1);
+    $('#effort-dots').innerHTML = list.map((_, k) => `<i style="left:${list.length > 1 ? (k / (list.length - 1)) * 100 : 0}%"></i>`).join('');
     effortRange.value = Math.max(0, list.indexOf(state.effort));
     paintEffort(+effortRange.value);
   }
@@ -444,14 +470,12 @@
 
   $('#btn-settings').onclick = (e) => {
     // 常用的开关直接摆出来，点了就生效；不常用的收进两个子菜单。
-    // 思考深度在输入框下面的滑块上，开始语音在输入框旁的麦克风上，这里不再重复。
+    // 思考深度在输入框下面的滑块上，语音的开关都在标题栏的麦克风按钮里，这里不再重复。
     popup(e.currentTarget, [
       { label: '外观', seg: [['auto', '自动'], ['light', '浅色'], ['dark', '深色']], value: applyTheme, run: (k) => { try { localStorage.setItem('theme', k); } catch (e) {} applyTheme(); } },
       { label: '墨迹颜色与形象大小…', run: openLook },
       '-',
       { label: '顶部灵动岛', toggle: () => !!state.island, run: async (on) => (state.island = await api.set_island(on)) },
-      { label: '语音回复', hint: '做完念一句', toggle: () => !!(state.voice && state.voice.reply), run: async (on) => (state.voice.reply = await api.set_voice_reply(on)) },
-      { label: '不听电脑的声音', hint: '语音时', toggle: () => !!(state.voice && state.voice.ignore_pc), run: async (on) => (state.voice.ignore_pc = await api.set_voice_ignore_pc(on)) },
       { label: '开机自动启动', toggle: () => !!state.autostart, run: async (on) => (state.autostart = await api.set_autostart(on)) },
       '-',
       { label: '分享当前 WiFi…', run: openWifi },
@@ -1846,7 +1870,7 @@
     refreshPills();
     refreshEffort();
     $('#hotkey-hint').textContent = `${state.hotkey.toUpperCase()} 或鼠标碰屏幕右边缘呼出我${state.voice_hotkey ? ` · ${state.voice_hotkey.toUpperCase()} 开口指挥我` : ''}`;
-    $('#btn-voice').title = `语音操控：开口说话，实时指挥 Bot 操作电脑${state.voice_hotkey ? `（${state.voice_hotkey.toUpperCase()}）` : ''}`;
+    $('#btn-voice-menu').title = `语音助手：开口说话，实时指挥 Bot 操作电脑${state.voice_hotkey ? `（${state.voice_hotkey.toUpperCase()}）` : ''}`;
     setPin(state.pinned);
     applyLook(state.look);
     loadAvatar();

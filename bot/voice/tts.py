@@ -21,6 +21,10 @@ import numpy as np
 ONECORE = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices"
 PREFER = ["yaoyao", "xiaoxiao", "huihui", "kangkang"]  # Windows 自带的中文语音，按好听程度排
 EDGE_VOICE = "zh-CN-XiaoxiaoNeural"
+# 面板里能选的声音（微软在线语音）；"system" = Windows 自带的离线语音
+VOICES = {"zh-CN-XiaoxiaoNeural": "晓晓", "zh-CN-XiaoyiNeural": "晓伊", "zh-CN-YunxiNeural": "云希",
+          "zh-CN-YunjianNeural": "云健", "zh-CN-YunyangNeural": "云扬"}
+FEMALE = {"zh-CN-XiaoxiaoNeural", "zh-CN-XiaoyiNeural"}
 EDGE_TIMEOUT = 5.0       # 一句话这么久还没有声音回来就算失败
 EDGE_RETRY_AFTER = 60.0  # 在线语音失败后，这么久之内直接用 Windows 语音（不让每句话都白等）
 SENTENCE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;\n]*")
@@ -85,6 +89,14 @@ class Speaker:
     def close(self) -> None:
         self.stop()
         self._q.put(None)
+
+    def set_voice(self, engine: str, edge_voice: str = "") -> None:
+        """换一个声音。正在念的先停下；记住的短句是旧声音合成的，全部作废。"""
+        self.stop()
+        self.engine = engine if engine in ("edge", "system") else "edge"
+        self.edge_voice = edge_voice or self.edge_voice
+        self._cache.clear()
+        self._edge_down_until = 0.0
 
     def _set(self, on: bool) -> None:
         if on != self.speaking:

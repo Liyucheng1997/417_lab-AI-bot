@@ -34,12 +34,20 @@ def _checks():
 
     def echo():
         import soundcard as sc
-        from livekit import rtc
-        apm = rtc.AudioProcessingModule(echo_cancellation=True, noise_suppression=True, high_pass_filter=True)
-        frame = rtc.AudioFrame(bytearray(320), 16000, 1, 160)
-        apm.process_reverse_stream(rtc.AudioFrame(bytearray(320), 16000, 1, 160))
-        apm.process_stream(frame)
-        return f"回声消除能处理一帧；默认扬声器「{sc.default_speaker().name}」"
+        from . import stt
+        ec = stt.EchoCanceller(capture=False)   # 不真的去录扬声器，喂半秒假的进去走一遍
+        rng = np.random.default_rng(0)
+        n = 0
+        for i in range(50):
+            sound = (rng.standard_normal(160) * 0.1).astype(np.float32)
+            ec.feed(i * 0.01 + 0.06, sound)
+            words, voice = ec.process(sound * 0.5, i * 0.01, i * 0.01 + 0.06)
+            n += len(words)
+            if len(words) != len(voice):
+                raise RuntimeError("两路输出不一样长")
+        if not n:
+            raise RuntimeError("回声消除没有输出")
+        return f"回声消除能处理（半秒进去，出来 {n / 16000:.2f} 秒）；默认扬声器「{sc.default_speaker().name}」"
 
     def online_voice():
         import certifi
@@ -64,13 +72,24 @@ def _checks():
         got = [(loc.parse(t) or type("N", (), {"kind": None})).kind for t in ("复制。", "往下滚", "今天天气怎么样")]
         if got != ["keys", "scroll", None]:
             raise RuntimeError(f"口令解析结果不对：{got}")
-        return "口令解析正常"
+        from . import sound
+        if not sound.OK:
+            raise RuntimeError("拼音库没带上，口令不能按读音匹配")
+        got = [(loc.parse(t) or type("N", (), {"label": None})).label for t in ("往下棍", "英亮调小一点", "山除", "电影")]
+        if got != ["向下滚", "音量 −", None, None]:
+            raise RuntimeError(f"按读音匹配的结果不对：{got}")
+        return "口令解析正常，同音错字（往下棍、英亮调小一点）也认得出"
 
     def agent():
         from ..config import Config
         from .agent import VoiceAgent
         opts = VoiceAgent(Config.load(), lambda k, d: None, None, lambda t: "")._options()
-        return f"语音模型 {opts.model}，{len(opts.allowed_tools)} 个工具，会话不落盘：{'no-session-persistence' in opts.extra_args}"
+        from .tidy import Tidy, check
+        tidy = Tidy(Config.load())._options()
+        if check("打开微性", "打开微信") != "打开微信" or check("你好", "你好") is not None:
+            raise RuntimeError("整理口语的结果检查不对")
+        return (f"语音模型 {opts.model}，{len(opts.allowed_tools)} 个工具，会话不落盘：{'no-session-persistence' in opts.extra_args}；"
+                f"整理口语用 {tidy.model}")
 
     return [("识别引擎", recognizer), ("麦克风", microphone), ("回声消除", echo), ("在线语音", online_voice),
             ("系统语音", system_voice), ("本机口令", local_commands), ("模型会话", agent)]

@@ -61,6 +61,8 @@ class Config:
     voice_language: str = "zh"
     voice_mic: str = ""
     voice_ignore_pc_audio: bool = True
+    voice_tidy: bool = True
+    voice_tidy_model: str = "claude-haiku-5-5"
     voice_tts: str = "edge"
     voice_edge_voice: str = "zh-CN-XiaoxiaoNeural"
     voice_tts_voice: str = ""

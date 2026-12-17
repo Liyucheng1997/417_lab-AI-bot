@@ -2,6 +2,7 @@
 
 模型再快也要将近一秒；这些口令在本机直接认、直接做，说完就动。
 只有整句话完全对上某个口令才直接做；对不上的、带「然后 / 再 / 给谁…」的复合句子，一律交给模型。
+字对不上时再按读音对一次（sound.py）：口音、同音错字造成的『往下棍』『英亮调小一点』『打开微性』照样认得出。
 parse() 不碰电脑（方便测试），run() 才真的动手。
 """
 from __future__ import annotations
@@ -13,6 +14,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
+
+from . import sound
 
 PUNCT = r"[\s，。！？、,.!?；;：:~…\"'“”‘’（）()]+"
 LEAD = re.compile(r"^(嗯+|呃+|啊+|哦+|那个|那|然后|请你?|麻烦你?|帮我|帮忙|给我|你|把)+")
@@ -115,6 +118,8 @@ OPEN = re.compile(r"(打开|启动|运行|开启|开)(?P<t>.+)")
 FOCUS = re.compile(r"(切换?到|切回|回到|转到|跳到|切)(?P<t>.+)")
 SEARCH = re.compile(r"用?(?P<e>百度|谷歌|必应|bing|google)(一下|搜索|搜一下|搜|查一下|查)(?P<q>.+)")
 DRIVE = re.compile(r"([a-z])盘")
+# 只是读音对上、字不对的时候，这几个动作不直接做（删东西、发出去、关掉、锁屏：做错了收不回来），交给模型去判断
+CAREFUL = {"delete", "enter", "close", "ctrl+w", "lock"}
 # 这些词出现在「打开 X」的 X 里，说明后面还有别的事：交给模型
 COMPOUND = re.compile(r"然后|接着|之后|再|并且?|顺便|给|把|里的|中的|上的|发消息|搜索|查一?下")
 
@@ -202,30 +207,41 @@ class Local:
         n = norm(text)
         if not n:
             return None
-        if pending:
+        if pending:   # 确认高危操作：必须字字对上，不按读音猜
             if _full(YES, n):
                 return Intent("reply", "允许", True)
             if _full(NO, n):
                 return Intent("reply", "拒绝", False)
             return None
-        if _full(END, n):
+        it = self._match(text, n, expecting, False)
+        if it is None and sound.OK and len(n) > 1:       # 字对不上：按读音再对一次（单独一个字不猜）
+            it = self._match(text, n, expecting, True)
+        return it or None
+
+    def _match(self, text: str, n: str, expecting: bool, loose: bool) -> Intent | None | bool:
+        """loose=False 按字对，loose=True 按读音对。
+        返回 None = 哪个口令都不是；False = 是个口令的样子但这里办不了（交给模型，也不用再按读音对了）。"""
+        _full = sound.full if loose else globals()["_full"]
+        pick = sound.pick if loose else (lambda table, name, default=None: table.get(name, default))
+        begins = (lambda s, c: sound.same(s[:1], c)) if loose else (lambda s, c: s.startswith(c))
+        if not loose and _full(END, n):   # 结束语音只按字对：读音沾边就退出太烦人
             return Intent("control", "结束语音", "end")
         if _full(STOP, n):
             return Intent("control", "停", "stop")
         if expecting:
             return None
         for pattern, action, label in WINDOW:
-            if _full(pattern, n):
+            if _full(pattern, n) and not (loose and action in CAREFUL):
                 return Intent("window", label, action)
         for pattern, keys, label in KEYS:
-            if _full(pattern, n):
+            if _full(pattern, n) and not (loose and keys in CAREFUL):
                 return Intent("keys", label, keys)
         if _full(SHOT, n):
             return Intent("shot", "截图")
         for pattern, sign in ((SCROLL_DOWN, -1), (SCROLL_UP, 1)):
             m = _full(pattern, n)
             if m:
-                return Intent("scroll", "向下滚" if sign < 0 else "向上滚", sign * NOTCHES.get(m.group("amt") or "", 7))
+                return Intent("scroll", "向下滚" if sign < 0 else "向上滚", sign * pick(NOTCHES, m.group("amt") or "", 7))
         if _full(REPEAT, n) and self.last_scroll and time.monotonic() - self.last_scroll[1] < 40:
             return Intent("scroll", "继续滚", self.last_scroll[0])
         m = _full(VOL_SET, n)
@@ -243,9 +259,9 @@ class Local:
         m = _full(CLICK_HERE, n)
         if m:
             how = m.group("how") or m.group("how2")
-            if how.startswith("双"):
+            if begins(how, "双"):
                 return Intent("click_here", "双击", ("left", 2))
-            if how.startswith("右"):
+            if begins(how, "右"):
                 return Intent("click_here", "右键", ("right", 1))
             return Intent("click_here", "点击", ("left", 1))
         m = _full(PRESS, n)
@@ -253,28 +269,28 @@ class Local:
             combo = _spoken_combo(m.group("t"))
             if combo:
                 return Intent("keys", "按 " + combo, combo)
-        # 「输入 …」要保留原话里的标点和大小写
+        # 「输入 …」要保留原话里的标点和大小写（要打的字不能按读音猜，所以只按字对）
         raw = re.sub("^" + PUNCT, "", LEAD.sub("", re.sub("^" + PUNCT, "", text)))
-        m = TYPE.match(raw)
+        m = None if loose else TYPE.match(raw)
         if m:
             words = re.sub(r"[。.\s]+$", "", m.group("t").strip())
             if words:
                 return Intent("type", "输入：" + words[:20], words, instant=False)
         m = _full(SEARCH, n)
         if m:
-            q = m.group("q")
-            if q:
-                return Intent("open", f"{m.group('e')}搜索：{q[:16]}", ENGINES[m.group("e")] + quote(q), instant=False)
+            q, engine = m.group("q"), pick(ENGINES, m.group("e"))
+            if q and engine:
+                return Intent("open", f"{m.group('e')}搜索：{q[:16]}", engine + quote(q), instant=False)
         m = _full(OPEN, n)
         if m:
             t = re.sub(r"^(一下|一个|这个)|(软件|程序|应用|app|网站|网页)$", "", m.group("t"))
             if 1 < len(t) <= 16 and not COMPOUND.search(t):
                 drive = DRIVE.fullmatch(t)
                 target = (f"{drive.group(1).upper()}:\\" if drive else None) \
-                    or SPECIAL.get(t) or SITES.get(t) or self.find_app(t)
+                    or sound.pick(SPECIAL, t) or sound.pick(SITES, t) or self.find_app(t)
                 if target:
                     return Intent("open", "打开 " + t, target)
-            return None
+            return False
         m = _full(FOCUS, n)
         if m:
             t = re.sub(r"(窗口|软件|程序|应用|那边|那里)$", "", m.group("t"))
@@ -285,8 +301,9 @@ class Local:
                 target = self.find_app(t)
                 if target:
                     return Intent("open", "打开 " + t, target)
-            return None
-        m = _full(CLICK_TEXT, n)
+            return False
+        # 「点击 X」的 X 要在屏幕上按字去找，读音对上没用：只按字对
+        m = None if loose else _full(CLICK_TEXT, n)
         if m:
             t = re.sub(r"^(一下|那个|这个)|(按钮|按键|选项|菜单|链接|图标)$", "", m.group("t"))
             how = m.group("how")
@@ -298,6 +315,8 @@ class Local:
     # ------------------------------------------------------------ 找软件 / 窗口
     def warm(self) -> None:
         threading.Thread(target=self._load_apps, daemon=True, name="voice-apps").start()
+        if sound.OK:   # 拼音表第一次用要加载一下，提前做掉
+            threading.Thread(target=sound.key, args=("预热",), daemon=True, name="voice-pinyin").start()
 
     def _load_apps(self) -> None:
         """开始菜单里所有软件（含商店应用）：名字 → 启动方式。每 5 分钟重读一次。"""
@@ -340,14 +359,26 @@ class Local:
                 return self._apps[min(hits, key=len)]
         # 占了名字的一大半：百度网盘 → 百度网盘同步空间；但「微信」不算「微信开发者工具」
         hits = [k for k in squashed if name in k and len(name) * 2 >= len(k)]
-        return squashed[min(hits, key=len)] if hits else None
+        if hits:
+            return squashed[min(hits, key=len)]
+        # 字对不上：找读音一样的（「微性」→ 微信）。必须整个名字都对上
+        if sound.OK and not name.isascii():
+            k = sound.key(name)
+            hits = [app for app in squashed if not app.isascii() and sound.key(app) == k]
+            if hits:
+                return squashed[min(hits, key=len)]
+        return None
 
     @staticmethod
     def _find_window(name: str) -> str | None:
         from ..tools.desktop import _windows
-        for w in _windows():
-            if name in re.sub(r"\s+", "", w.title).lower():
-                return w.title
+        titles = [(w.title, re.sub(r"\s+", "", w.title).lower()) for w in _windows()]
+        for title, squashed in titles:
+            if name in squashed:
+                return title
+        for title, squashed in titles:   # 字对不上：标题里有没有读音一样的一段
+            if sound.inside(name, squashed):
+                return title
         return None
 
     # ------------------------------------------------------------ 做

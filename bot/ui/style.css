@@ -23,6 +23,7 @@ body { background: var(--bg); }
 @keyframes pulse { 50% { opacity: 0.3; } }
 .actions { display: flex; gap: 2px; }
 .icon-btn.active { color: var(--accent-text); }
+@property --f { syntax: '<number>'; inherits: true; initial-value: 0.5; }   /* 让思考深度滑块的填色能平滑过渡 */
 
 /* 新版本提示条 */
 .update-bar { position: relative; overflow: hidden; display: flex; align-items: center; gap: 6px; margin: 0 12px 6px; padding: 8px 6px 8px 14px; background: var(--glass-strong); backdrop-filter: blur(20px); border-radius: var(--r); box-shadow: var(--shadow-card); flex: none; animation: riseIn 0.3s var(--ease-out); }
@@ -244,15 +245,21 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 #btn-history:hover .ico { transform: rotate(-30deg); }
 .pills-sep { width: 1px; height: 14px; background: var(--line-strong); margin: 0 2px; opacity: 0.6; }
 /* 思考深度：5 档的小滑块，拖一下就换档 */
-.effort { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 2px 0 4px; color: var(--text-2); font-size: 12px; font-weight: 500; flex: none; }
-.effort input { -webkit-appearance: none; appearance: none; width: 42px; height: 18px; margin: 0; background: transparent; cursor: pointer; --f: 0.5; }
-.effort input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent-color) calc(6px + (100% - 12px) * var(--f)), var(--fill-hover) 0); }
-.effort input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.28); transition: transform 0.2s var(--spring); }
-.effort input:hover::-webkit-slider-thumb { transform: scale(1.15); }
-.effort input:active::-webkit-slider-thumb { transform: scale(1.3); }
+/* 思考深度：一条胖胖的胶囊轨道，左边填主题色，每一档一个小点，上面压一个白色的大圆钮 */
+.effort { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 2px; margin-right: 6px; color: var(--text-2); font-size: 12px; font-weight: 500; flex: none; }
+.effort-track { position: relative; width: 84px; height: 22px; flex: none; }   /* 再宽的话，模型名字长（Sonnet 5.5）时这一排就放不下了 */
+.effort input { position: absolute; inset: 0; -webkit-appearance: none; appearance: none; width: 100%; height: 22px; margin: 0; background: transparent; cursor: pointer; --f: 0.5; transition: --f 0.28s var(--spring); }
+.effort input::-webkit-slider-runnable-track { height: 22px; border-radius: 11px; background: linear-gradient(to right, var(--accent-color) calc(11px + (100% - 22px) * var(--f)), var(--fill-hover) 0); box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.05); }
+.effort input::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.2); transition: transform 0.25s var(--spring); }
+.effort input:hover::-webkit-slider-thumb { transform: scale(1.06); }
+.effort input:active::-webkit-slider-thumb { transform: scale(1.14, 0.94); }
 .effort input:focus-visible { outline: none; }
-.effort span { min-width: 2em; transition: color 0.15s; }
-.effort:hover span { color: var(--text); }
+.effort-dots { position: absolute; inset: 0 11px; pointer-events: none; }
+.effort-dots i { position: absolute; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 50%; background: var(--text-3); opacity: 0.55; transition: background 0.2s, opacity 0.2s; }
+.effort-dots i.in { background: #fff; opacity: 0.8; }
+.effort-dots i.at { opacity: 0; }
+#effort-label { min-width: 2em; flex: none; white-space: nowrap; transition: color 0.15s; }
+.effort:hover #effort-label { color: var(--text); }
 #btn-new { padding: 0 6px; }
 /* 这一行现在有 5 样东西：收紧一点，名字长的模型（Sonnet 5.5）也放得下 */
 .composer .pills { gap: 5px; }
@@ -270,12 +277,6 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 
 /* ---------- 语音操控 ---------- */
 .row-end { display: flex; align-items: center; gap: 6px; flex: none; }
-.mic { position: relative; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--fill); color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; transition: background 0.2s, color 0.2s, transform 0.25s var(--spring); }
-.mic:hover { background: var(--fill-hover); color: var(--text); transform: scale(1.06); }
-.mic:active { transform: scale(0.88); }
-.mic.on { background: var(--day); color: #fff; }
-.mic.on::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--day); animation: micPulse 1.6s ease-out infinite; pointer-events: none; }
-@keyframes micPulse { from { transform: scale(0.9); opacity: 0.6; } to { transform: scale(1.3); opacity: 0; } }
 .voice-bar { display: flex; align-items: center; gap: 10px; margin: 0 2px 8px; padding: 7px 7px 7px 14px; border-radius: 99px; background: var(--glass-strong); backdrop-filter: blur(24px) saturate(1.6); border: 1px solid var(--line); box-shadow: var(--shadow-card); font-size: 12.5px; animation: popIn 0.2s var(--ease-out); }
 .voice-bar[hidden] { display: none; }
 .vb-wave { display: inline-flex; align-items: center; gap: 2.5px; height: 16px; flex: none; }
@@ -384,6 +385,18 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 #app.phoning > main, #app.phoning > .composer, #app.phoning > .update-bar, #app.phoning > .search { display: none; }
 #app.phoning #btn-phone { color: var(--accent-text); background: var(--hover); }
 #btn-phone { position: relative; }
+/* 标题栏的语音助手按钮：正在语音时变成主题色，话筒里有一截「音量」在起伏，下面的托架跟着一呼一吸；
+   你开口说话时（.hearing）起伏得更高更快 */
+#btn-voice-menu.live { color: var(--accent-text); }
+.mic-level { fill: currentColor; stroke: none; clip-path: inset(100% 0 0 0); }
+.live .mic-level { animation: micLevel 1.8s ease-in-out infinite; }
+.live .mic-arc { transform-box: fill-box; transform-origin: 50% 0; animation: micArc 1.8s ease-in-out infinite; }
+.live.hearing .mic-level { animation: micLevelLoud 0.55s ease-in-out infinite; }
+.live.hearing .mic-arc { animation-duration: 0.55s; }
+@keyframes micLevel { 0%, 100% { clip-path: inset(78% 0 0 0); } 50% { clip-path: inset(52% 0 0 0); } }
+@keyframes micLevelLoud { 0%, 100% { clip-path: inset(55% 0 0 0); } 30% { clip-path: inset(8% 0 0 0); } 60% { clip-path: inset(38% 0 0 0); } 80% { clip-path: inset(0 0 0 0); } }
+@keyframes micArc { 0%, 100% { transform: scale(1); opacity: 0.75; } 50% { transform: scale(1.08); opacity: 1; } }
+.menu-strong { font-weight: 600; }
 #btn-phone.live { color: var(--accent-text); }
 #btn-phone.live::after { content: ''; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-color); box-shadow: 0 0 0 2px var(--bg); }
 .ph-top { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 6px 16px; flex: none; }

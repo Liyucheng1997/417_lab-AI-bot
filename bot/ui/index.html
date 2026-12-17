@@ -17,6 +17,9 @@
       <span class="status" id="status"><i></i><span>连接中</span></span>
     </div>
     <div class="actions">
+      <button class="icon-btn" id="btn-voice-menu" title="语音助手：开口说话，实时指挥 Bot 操作电脑">
+        <svg class="ico mic-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect class="mic-level" x="9" y="3" width="6" height="11" rx="3"/><rect x="9" y="3" width="6" height="11" rx="3"/><path class="mic-arc" d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>
+      </button>
       <button class="icon-btn" id="btn-note" title="随手记">
         <svg class="ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>
       </button>
@@ -230,14 +233,14 @@
           <button class="pill" id="pill-model"></button>
           <button class="pill" id="pill-policy"></button>
           <label class="effort" id="effort" title="思考深度：越往右想得越深、越稳，也越慢（下一句话就生效）">
-            <input type="range" id="effort-range" min="0" max="4" step="1" value="2" aria-label="思考深度">
+            <span class="effort-track">
+              <input type="range" id="effort-range" min="0" max="4" step="1" value="2" aria-label="思考深度">
+              <span class="effort-dots" id="effort-dots"></span>
+            </span>
             <span id="effort-label">深入</span>
           </label>
         </div>
         <div class="row-end">
-          <button class="mic" id="btn-voice" title="语音操控：开口说话，实时指挥 Bot 操作电脑">
-            <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
-          </button>
           <button class="send" id="btn-send" title="发送">
             <svg class="ico ico-send" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
             <svg class="ico ico-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor"/></svg>

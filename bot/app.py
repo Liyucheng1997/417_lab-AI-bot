@@ -131,6 +131,10 @@ class Api:
         self._app.cfg.voice_reply = bool(on)  # 文件里写 true / false，内存里是布尔值
         return self._app.cfg.voice_reply
 
+    def set_voice_sound(self, name: str):
+        """换一个声音念回复（微软在线语音的名字，或 "system" = Windows 自带）。换完会念一句试听。"""
+        return self._app.voice.set_sound(str(name))
+
     def set_voice_ignore_pc(self, on: bool):
         """语音操控时不听电脑自己放的声音（视频、音乐里的人声不会被当成指令）。"""
         self._app.cfg.save_keys(voice_ignore_pc_audio=str(bool(on)).lower())

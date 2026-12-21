@@ -135,6 +135,19 @@ def full(pattern: re.Pattern, text: str) -> Hit | None:
     return Hit(m, text, starts) if m else None
 
 
+def units(text: str) -> list[str]:
+    """一句话拆成一个个读音：汉字是模糊拼音，连着的英文 / 数字算一个，标点和空格不要。用来比两句话有多像。"""
+    out: list[str] = []
+    for word in re.findall(r"[\u4e00-\u9fff]+|[a-z0-9]+", text.lower()):
+        if not _han(word[0]):
+            out.append(word)
+        elif OK:
+            out.extend(p.strip(SEP) for p in spell(word)[0].split(SEP + SEP))
+        else:
+            out.extend(word)
+    return out
+
+
 def same(a: str, b: str) -> bool:
     return a == b or (OK and key(a) == key(b))
 

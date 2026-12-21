@@ -27,6 +27,22 @@ def _checks():
         stt._vad()
         return f"识别器和 VAD 都能加载，认 1 秒静音用了 {(time.perf_counter() - t) * 1000:.0f} ms，结果 {text!r}"
 
+    def voiceprint():
+        import sherpa_onnx
+        from . import models, voiceprint as vp
+        if not models.speaker_available():
+            sherpa_onnx.SpeakerEmbeddingExtractorConfig(model="x", num_threads=1, provider="cpu")
+            return "声纹模型还没下载（第一次录声纹时下），只验证了能导入"
+        rng = np.random.default_rng(0)
+        t = np.arange(16000 * 3) / 16000
+        sound = (np.sin(2 * np.pi * 140 * t) * (1 + 0.5 * np.sin(2 * np.pi * 3 * t)) * 0.2 + rng.standard_normal(len(t)) * 0.02).astype(np.float32)
+        v = vp.embed(vp.speech(sound))
+        if v is None or abs(float(v @ v) - 1) > 1e-3:
+            raise RuntimeError("声纹向量算不出来")
+        if not 0.3 <= vp.threshold_for(0.78) <= 0.4:   # 主人实测：录的时候 0.78，平时说话 0.46～0.49
+            raise RuntimeError("声纹门槛定得太高，会把主人自己拦在外面")
+        return f"声纹模型能加载，3 秒的声音算出 {len(v)} 维的声纹"
+
     def microphone():
         import sounddevice as sd
         ins = [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
@@ -84,14 +100,49 @@ def _checks():
         from ..config import Config
         from .agent import VoiceAgent
         opts = VoiceAgent(Config.load(), lambda k, d: None, None, lambda t: "")._options()
+        from .agent import Transcript
+        notes = Transcript()
+        notes.add("打开微信", ["打开 微信"], "好了。")
+        again = VoiceAgent(Config.load(), lambda k, d: None, None, lambda t: "", notes)
+        if "打开微信" not in again._history() or again._options().system_prompt != opts.system_prompt:
+            raise RuntimeError("之前的对话记录要放在第一句话里带过去，提示词本身不能变（变了就命中不了缓存）")
+        if "strict-mcp-config" not in opts.extra_args:
+            raise RuntimeError("语音会话不该加载 claude.ai 的连接器")
         from .tidy import Tidy, check
         tidy = Tidy(Config.load())._options()
         if check("打开微性", "打开微信") != "打开微信" or check("你好", "你好") is not None:
             raise RuntimeError("整理口语的结果检查不对")
+        if check("听得到吗", "听到了，您说。") or check("能听到我说话吗", "听到了，您说。") or check("你好", "你好呀，有什么事？"):
+            raise RuntimeError("整理口语的小模型回答了主人的话，却没被拦下")
         return (f"语音模型 {opts.model}，{len(opts.allowed_tools)} 个工具，会话不落盘：{'no-session-persistence' in opts.extra_args}；"
                 f"整理口语用 {tidy.model}")
 
-    return [("识别引擎", recognizer), ("麦克风", microphone), ("回声消除", echo), ("在线语音", online_voice),
+    def vault():
+        """密码库：在临时文件夹里建一个库，走一遍加密、解锁、验证码、识别二维码；不碰主人的库和剪贴板。"""
+        import tempfile
+        from pathlib import Path
+        import qrcode
+        from ..vault import Vault, VaultError, totp
+        if totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 8, 30, "SHA1", 59) != "94287082":   # RFC 6238 附录 B
+            raise RuntimeError("两步验证码算得不对")
+        with tempfile.TemporaryDirectory() as d:
+            v = Vault(path=Path(d) / "vault.json")
+            v.create("selftest-password")
+            img = qrcode.make("otpauth://totp/Test:me?secret=JBSWY3DPEHPK3PXP&issuer=Test").convert("RGB")
+            if v.import_images([img])["added"] != 1:
+                raise RuntimeError("没认出二维码")
+            v.lock()
+            try:
+                v.unlock("wrong-password")
+                raise RuntimeError("错的主密码也能打开")
+            except VaultError:
+                pass
+            v.unlock("selftest-password")
+            n = len(v.codes())
+            v.lock()
+        return f"加密、解锁、二维码、验证码正常（{n} 条）"
+
+    return [("密码库", vault), ("识别引擎", recognizer), ("麦克风", microphone), ("回声消除", echo), ("声纹", voiceprint), ("在线语音", online_voice),
             ("系统语音", system_voice), ("本机口令", local_commands), ("模型会话", agent)]
 
 

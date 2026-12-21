@@ -22,7 +22,7 @@ hiddenimports = (
     + collect_submodules("pypinyin")  # 语音操控：口令按读音匹配（拼音表是包里的几个大 .py）
     + ["pystray._win32", "clr", "win32timezone", "win32cred", "comtypes.stream",
        "win32file", "win32clipboard", "win32com.shell", "win32com.shell.shellcon",
-       "qrcode.image.pil", "paramiko", "nacl", "bcrypt"]
+       "qrcode.image.pil", "zxingcpp", "paramiko", "nacl", "bcrypt"]
 )
 
 a = Analysis(

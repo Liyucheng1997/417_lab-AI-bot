@@ -2,6 +2,8 @@
 
 约 230 MB，不放在仓库和安装包里；第一次用时从 sherpa-onnx 的 GitHub Release 下载到 voice/models，
 按 SHA256 校验，不对就不用。识别全程在本机做，录音不会上传。
+
+另有一个声纹模型（3D-Speaker CAM++，28 MB，认主人的声音用，见 voiceprint.py）：第一次录声纹时才下载。
 """
 from __future__ import annotations
 
@@ -29,6 +31,14 @@ SHA256 = {
 }
 TOTAL_MB = round(sum(SIZES.values()) / 1048576)
 
+# 声纹模型（注意发布页的名字里 recongition 是他们拼错的，照抄）
+SPK_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+SPK_FILE = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+SPK_SIZE = 28_281_165
+SHA256[SPK_FILE] = "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"
+SPK_MODEL = DIR / "speaker-campplus-zh-en.onnx"
+SPK_MB = round(SPK_SIZE / 1048576)
+
 ASR_MODEL = DIR / "sense-voice.int8.onnx"
 ASR_TOKENS = DIR / "sense-voice-tokens.txt"
 VAD_MODEL = DIR / VAD_FILE
@@ -40,9 +50,32 @@ def available() -> bool:
     return ASR_MODEL.exists() and ASR_TOKENS.exists() and VAD_MODEL.exists()
 
 
-def _fetch(name: str, dest: Path, progress: Callable[[int], None]) -> None:
+def speaker_available() -> bool:
+    return SPK_MODEL.exists()
+
+
+def ensure_speaker(progress: Callable[[int, int], None] | None = None) -> None:
+    """声纹模型没有就下载。progress(已下载字节, 总字节)。"""
+    with _lock:
+        if speaker_available():
+            return
+        DIR.mkdir(parents=True, exist_ok=True)
+        done = 0
+
+        def step(n: int) -> None:
+            nonlocal done
+            done += n
+            if progress:
+                progress(min(done, SPK_SIZE), SPK_SIZE)
+
+        tmp = DIR / (SPK_MODEL.name + ".part")
+        _fetch(SPK_FILE, tmp, step, SPK_BASE)
+        tmp.replace(SPK_MODEL)
+
+
+def _fetch(name: str, dest: Path, progress: Callable[[int], None], base: str = BASE) -> None:
     """下载到 dest，边下边算 SHA256；校验不过就删掉并报错。"""
-    req = urllib.request.Request(BASE + name, headers={"User-Agent": f"MyAIBot/{__version__}"})
+    req = urllib.request.Request(base + name, headers={"User-Agent": f"MyAIBot/{__version__}"})
     h = hashlib.sha256()
     with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
         while chunk := r.read(256 * 1024):

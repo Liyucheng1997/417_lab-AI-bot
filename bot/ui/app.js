@@ -56,7 +56,8 @@
     const typing = (el) => document.activeElement === el && !!el.value.trim();
     const typingIn = (box) => { const a = document.activeElement; return !!a && box.contains(a) && 'value' in a && a.tagName !== 'SELECT' && !!a.value.trim(); };
     const h = !!pop || !!document.querySelector('.viewer') || typing(input) || typing(sInput) || typing($('#ph-text')) || typing($('#nt-text')) || typing($('#nt-title'))
-      || (typeof P !== 'undefined' && P.open && (!!P.qr || typingIn($('#sv-main'))));  // 扫码配对、服务器页正在填东西时别收起
+      || (typeof P !== 'undefined' && P.open && (!!P.qr || typingIn($('#sv-main'))))
+      || (typeof K !== 'undefined' && K.open && (K.dialog || !!$('#kv-form').innerHTML || typingIn($('#kv-gate'))));  // 扫码配对、服务器页正在填东西时别收起
     if (h !== held && api) { held = h; api.set_hold(h); }
   }
 
@@ -175,8 +176,21 @@
       if (ev.role === 'user') { const m = el('div', 'msg user', esc(ev.text)); m.dataset.said = ev.id; add(m); }
       else if (ev.role === 'bot') add(el('div', 'msg bot', md(ev.text)));
       else if (ev.role === 'local') add(el('div', 'voice-chip', `已直接执行 · ${esc(ev.text)}`));
-      else if (ev.role === 'note') add(el('div', 'voice-chip note', esc(ev.text)));
+      else if (ev.role === 'note') add(el('div', 'voice-chip hint', esc(ev.text)));
       else add(el('div', 'notice err', esc(ev.text)));
+      toBottom();
+    },
+    voice_unsure(ev) {   // 声纹：这句话听着不像主人，没理会。拦错了点「是我说的」就照做，并学进声纹
+      let c = msgs.querySelector(`.voice-chip.unsure[data-unsure="${ev.id}"]`);
+      if (ev.done) {
+        if (c) { c.classList.add('done'); c.textContent = ev.learned ? '记住了，以后这样的声音也认' : '好，这句照做（声音太短，没法学进声纹）'; }
+        return;
+      }
+      if (!c) { c = el('div', 'voice-chip hint unsure'); c.dataset.unsure = ev.id; }
+      c.innerHTML = `<span>${ev.n > 1 ? `有 ${ev.n} 句话听着不像你的声音，没理会。最近一句` : '这句听着不像你的声音，没理会'}：「${esc(ev.text)}」</span>
+        <button title="相似度 ${ev.score}。点了就照这句话做，并把这句的声音学进声纹，以后不再拦">是我说的</button>`;
+      c.querySelector('button').onclick = (e) => { e.currentTarget.disabled = true; api.voice_mine(); };
+      add(c);   // 已经在上面的话挪到最下面：按钮对应的始终是最新那句
       toBottom();
     },
     voice_fix(ev) {    // 小模型把刚才那句整理通顺了：换掉显示的字，鼠标停上去能看到原话
@@ -185,6 +199,29 @@
       m.textContent = ev.text;
       m.title = `听到的原话：${ev.raw}`;
       m.classList.add('tidied');
+    },
+    voice_print(ev) {   // 录声纹的进度
+      const c = printCard;
+      if (!c || !c.isConnected) return;
+      const go = c.querySelector('[data-d="go"]'), bar = c.querySelector('.vs-progress'), heard = c.querySelector('.vp-heard');
+      if (ev.state === 'downloading') {
+        bar.hidden = false; bar.firstElementChild.style.width = `${ev.pct}%`;
+        go.disabled = true; go.textContent = `正在下载声纹模型 ${ev.pct}%`;
+      } else if (ev.state === 'recording') {
+        bar.hidden = false; bar.firstElementChild.style.width = `${ev.pct}%`;
+        go.disabled = true; go.textContent = ev.pct ? `正在听 ${ev.pct}%` : '正在听，请开始念';
+        if (ev.text) { heard.hidden = false; heard.textContent = `听到：${ev.text}`; }
+      } else if (ev.state === 'done') {
+        bar.hidden = true; c.classList.add('done');
+        if (state.voice) { state.voice.enrolled = true; state.voice.print = true; }
+        c.appendChild(el('div', 'perm-verdict', `录好了，「只听我的声音」已打开。录的时候你自己的相似度是 ${ev.self}；平时 2 秒以上的话低于 ${ev.threshold} 才不理会，短句不判断。拦错了在那句话旁边点「是我说的」`));
+      } else if (ev.state === 'cancelled') {
+        bar.hidden = true; c.classList.add('done'); c.appendChild(el('div', 'perm-verdict', '已取消'));
+      } else if (ev.state === 'error') {
+        toast(ev.message, 'error'); bar.hidden = true; heard.hidden = true;
+        go.disabled = false; go.textContent = '重新录';
+      }
+      toBottom(true);
     },
     voice_task(ev) {   // 语音助手把任务转交给主 Bot
       add(el('div', 'msg user', esc(ev.text)));
@@ -230,10 +267,11 @@
     error(ev) { hideTyping(); endBot(); add(el('div', 'notice err', esc(ev.message))); },
     session() {},
     shown() { app.classList.remove('enter'); void app.offsetWidth; app.classList.add('enter'); if (window.fluid) fluid.resume(); if (avatar && $('#welcome').style.display !== 'none') avatar.resume(); },
-    hidden() { if (window.fluid) fluid.pause(); if (avatar) avatar.pause(); },
-    focus() { if (N.open) { if (N.ready) $('#nt-text').focus(); else $('#nt-pin').focus(); } else if (S.open) sInput.focus(); else if (P.open) { const a = document.activeElement; if (!(a && $('#phone').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) $('#ph-scroll').focus(); } else input.focus(); },
+    hidden() { if (K.open && K.sel) { K.full = null; K.show = {}; kvList(); } if (window.fluid) fluid.pause(); if (avatar) avatar.pause(); },
+    focus() { if (K.open) { const f = $('#kv-pw') || $('#kv-q'); if (!$('#vault').contains(document.activeElement)) f.focus(); } else if (N.open) { if (N.ready) $('#nt-text').focus(); else $('#nt-pin').focus(); } else if (S.open) sInput.focus(); else if (P.open) { const a = document.activeElement; if (!(a && $('#phone').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) $('#ph-scroll').focus(); } else input.focus(); },
     search_open() { if (P.open) closePhone(); openSearch(); },
     note_open() { openNote(); },
+    vault(ev) { if (ev.state === 'locked') kvLocked(); else if (ev.state === 'sync' && K.st) { K.st.sync = ev.sync; kvSync(); } },
     phone(ev) {
       if (ev.event === 'error') toast(ev.message, 'error');
       else if (ev.event === 'started') toast(`${ev.name} 已投屏到电脑`, 'success');
@@ -290,6 +328,7 @@
     // 截图工具的「AI」按钮 / OCR「发给 AI」：把内容放进输入框，光标停在末尾等主人补问题
     prefill(text, quiet) {
       if (P.open) closePhone();
+      if (K.open) closeVault(false);
       input.value = input.value.trim() ? `${input.value.trimEnd()}\n${text}` : text;
       autosize(); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
       if (!quiet) toast('已附上，补一句你的问题后按 Enter');
@@ -322,6 +361,24 @@
     if (e.key === 'Escape') { if (busy) api.stop(); else api.hide(); }
   });
   $('#btn-send').onclick = () => (busy ? api.stop() : send());
+  // 录声纹的卡片：念十几秒话，Bot 就认得你的声音了
+  let printCard = null;
+  function enrollCard() {
+    if (!api) return;
+    if (printCard && printCard.isConnected && !printCard.classList.contains('done')) { toBottom(true); return; }
+    const c = printCard = el('div', 'perm');
+    const mb = (state.voice && state.voice.spk_mb) || 27;
+    c.innerHTML = `<div class="perm-title">录声纹：让 Bot 认得你的声音</div>
+      <div class="perm-reason">点「开始录」，用平时说话的音量念下面这段话（说点别的也行），大约 15 秒。先把音乐、视频关掉，旁边别有人说话。第一次要下载声纹模型（约 ${mb} MB）。声纹只存在这台电脑上。</div>
+      <div class="vp-passage">今天天气不错，我想出去走一走，顺便买点水果回来。帮我看一下明天上午有没有会议，有的话提前十分钟提醒我。这个文件先保存到桌面上，等我改完了再发给他们。把刚才那个网页往下滚一点，我想看看后面的评论。</div>
+      <div class="vp-heard" hidden></div>
+      <div class="vs-progress" hidden><i></i></div>
+      <div class="perm-actions"><button class="btn btn-primary btn-sm" data-d="go">开始录</button>
+      <button class="btn btn-sm" data-d="no">取消</button></div>`;
+    c.querySelector('[data-d="go"]').onclick = (e) => { e.currentTarget.disabled = true; e.currentTarget.textContent = '正在准备…'; api.voice_enroll(); };
+    c.querySelector('[data-d="no"]').onclick = () => { api.voice_enroll_cancel(); if (!c.classList.contains('done')) { c.classList.add('done'); } };
+    add(c); toBottom(true);
+  }
   // 标题栏的语音助手按钮：开始 / 结束，加上语音相关的开关和回复用的声音（以前散在设置菜单里）
   $('#btn-voice-menu').onclick = (e) => {
     if (!api) return;
@@ -336,6 +393,11 @@
         run: async () => { v.sound = await api.set_voice_sound(id); },   // 换完会念一句试听
       })) },
       { label: '不听电脑的声音', hint: '放歌、放视频时', toggle: () => !!v.ignore_pc, run: async (on) => (v.ignore_pc = await api.set_voice_ignore_pc(on)) },
+      { label: '只听我的声音', hint: v.enrolled ? '声纹' : '要先录声纹', toggle: () => !!v.print, run: async (on) => {
+        if (on && !v.enrolled) { closePop(); enrollCard(); return false; }   // 还没录过：先录
+        return (v.print = await api.set_voice_print(on));
+      } },
+      { label: v.enrolled ? '重录声纹…' : '录声纹…', run: enrollCard },
     ], 'settings');   // 和设置菜单一样贴着右边
   };
   $('#vb-end').onclick = () => api && voiceOn && api.voice_toggle();
@@ -971,6 +1033,7 @@
   function openSearch() {
     if (P.open) closePhone();
     if (N.open) closeNote(false);
+    if (K.open) closeVault(false);
     if (!S.open) {
       S.open = true; app.classList.add('searching'); renderCats();
       if (api) api.set_searching(true);
@@ -1255,6 +1318,7 @@
   function openPhone(focus, view) {
     if (S.open) closeSearch();
     if (N.open) closeNote(false);
+    if (K.open) closeVault(false);
     if (!P.open) { P.open = true; app.classList.add('phoning'); }
     setView(view || P.view);
     phoneRefresh().then(() => {
@@ -1828,6 +1892,7 @@
   async function openNote() {
     if (S.open) closeSearch();
     if (P.open) closePhone();
+    if (K.open) closeVault(false);
     N.open = true; app.classList.add('noting');
     if (api) api.set_noting(true);
     if (!N.inited) {
@@ -1861,6 +1926,374 @@
   $('#btn-note').onclick = () => (N.open ? closeNote() : openNote());
   $('#nt-close').onclick = () => closeNote();
   setInterval(() => { if (N.open && !N.when) ntRenderWhen(); }, 30000);
+
+  // ---------------- 密码库（密码、两步验证码、API 密钥）：加密和剪贴板都在 bot/vault.py ----------------
+  // 列表里没有密码本身；点「显示 / 编辑」才向 Python 要那一条，复制由 Python 直接写剪贴板
+  var K = { open: false, st: null, tab: 'login', items: [], codes: {}, sel: null, full: null, show: {}, form: null, q: '', timer: 0, dialog: false, touched: 0, fetching: false };
+  const KV = {
+    login: { name: '密码', empty: '还没有密码', tip: '点「添加」存一个，或者从右上角「⋯」导入浏览器、1Password 导出的 CSV。' },
+    totp: { name: '验证码', empty: '还没有两步验证码', tip: '网站开启两步验证时会显示一个二维码：点「添加」→「扫屏幕上的二维码」就能收进来。' },
+    api: { name: 'API 密钥', empty: '还没有 API 密钥', tip: '点「添加」存一个，或者从右上角「⋯」导入 .env 文件。' },
+  };
+  const KV_COLORS = ['#ff9500', '#ff3b30', '#af52de', '#5856d6', '#007aff', '#30b0c7', '#34c759', '#a2845e'];
+  const KV_LABEL = { username: '用户名', password: '密码', url: '网址', note: '备注', account: '账号', secret: '原始密钥', key: '密钥', env: '变量名' };
+  const EYE = '<svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>';
+  const COPY = '<svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8.5" width="12" height="12" rx="3"/><path d="M15.5 8.5V6.5a3 3 0 0 0-3-3h-6a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h2"/></svg>';
+  const kvName = (k) => (k === 'api' ? ' ' : '') + KV[k].name;   // 汉字和英文之间空一格
+  const kvColor = (s) => KV_COLORS[[...s].reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 7) % KV_COLORS.length];
+  const kvFmt = (c) => (!c ? '––– –––' : c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c.length === 8 ? `${c.slice(0, 4)} ${c.slice(4)}` : c);
+
+  // 结果统一处理：锁上了就回到输主密码，出错就提示；成功返回数据，失败返回 undefined
+  function kvOk(r) {
+    if (r && r.ok) return r.data;
+    if (r && r.locked) kvLocked(); else toast((r && r.error) || '出错了', 'error');
+    return undefined;
+  }
+  function kvTouch() { if (K.open && K.st && K.st.unlocked && Date.now() - K.touched > 15000) { K.touched = Date.now(); api.vault_touch(); } }
+  function kvForget() { K.items = []; K.codes = {}; K.sel = null; K.full = null; K.show = {}; K.form = null; }
+  function kvLocked() {
+    kvForget(); clearTimeout(K.timer);
+    $('#kv-form').innerHTML = ''; $('#kv-list').innerHTML = '';
+    if (K.st) K.st.unlocked = false;
+    if (K.open) { closePop(); kvRender(); }
+    syncHold();
+  }
+
+  async function kvLoad() {
+    const items = kvOk(await api.vault_items());
+    if (!items || !K.open) return;
+    K.items = items;
+    if (K.sel && !items.some((i) => i.id === K.sel)) { K.sel = null; K.full = null; }
+    await kvCodes();
+    kvList();
+  }
+  async function kvCodes() {
+    if (!K.items.some((i) => i.kind === 'totp')) { K.codes = {}; return; }
+    const r = await api.vault_codes();
+    if (r.ok) K.codes = Object.fromEntries(r.data.map((c) => [c.id, c.code])); else if (r.locked) kvLocked();
+  }
+  // 每秒画一次倒计时；到点了重新取验证码
+  function kvTick() {
+    clearTimeout(K.timer);
+    if (!K.open || !K.st || !K.st.unlocked) return;
+    const now = Date.now() / 1000;
+    let roll = false;
+    $('#kv-list').querySelectorAll('.kv-ring').forEach((x) => {
+      const p = +x.dataset.p, left = p - (now % p), slot = String(Math.floor(now / p));
+      x.style.setProperty('--p', left / p); x.querySelector('b').textContent = Math.ceil(left);
+      x.closest('.kv-row').classList.toggle('soon', left <= 5);
+      if (x.dataset.slot !== slot) { x.dataset.slot = slot; roll = true; }
+    });
+    if (roll && !K.fetching) {
+      K.fetching = true;
+      kvCodes().then(() => $('#kv-list').querySelectorAll('.kv-code').forEach((c) => { c.textContent = kvFmt(K.codes[c.dataset.id]); })).finally(() => { K.fetching = false; });
+    }
+    K.timer = setTimeout(kvTick, 1000 - (Date.now() % 1000) + 15);
+  }
+
+  // 标题下面那行：同步到服务器了没有
+  function kvSync() {
+    const y = K.st && K.st.sync, box = $('#kv-sub');
+    const ago = (t) => { const m = Math.floor((Date.now() / 1000 - t) / 60); return m < 1 ? '刚刚' : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.floor(m / 60)} 小时前` : `${Math.floor(m / 1440)} 天前`; };
+    let text = '加密存放，只有你的主密码能打开', cls = '';
+    if (y && K.st.exists) {
+      if (y.state === 'ok') text = `已同步到 ${y.name}${y.at ? ` · ${ago(y.at)}` : ''}`;
+      else if (y.state === 'syncing') text = `正在同步到 ${y.name}…`;
+      else if (y.state === 'error') { text = `没同步上${y.name ? '，会自动重试' : ''}：${y.error}`; cls = 'err'; }
+      else if (y.servers.length) { text = '只存在这台电脑上，点「⋯」可以同步到服务器'; cls = 'warn'; }
+    }
+    box.textContent = text; box.title = text; box.className = cls;
+  }
+  setInterval(() => { if (K.open) kvSync(); }, 30000);
+
+  function kvRender() {
+    const un = !!(K.st && K.st.unlocked);
+    kvSync();
+    $('#kv-gate').hidden = un; $('#kv-main').hidden = !un; $('#kv-lock').hidden = !un; $('#kv-menu').hidden = !un;
+    if (!un) { kvGate(); return; }
+    $('#kv-gate').innerHTML = '';
+    $('#kv-tabs').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.k === K.tab));
+    $('#kv-q').placeholder = `搜索${kvName(K.tab)}`;
+    kvForm(); kvList();
+  }
+
+  // ---- 建库 / 解锁
+  function kvGate() {
+    const box = $('#kv-gate'), fresh = !K.st.exists, idle = fresh ? '创建密码库' : '解锁';
+    box.innerHTML = `<form class="ph-card kv-lockcard" autocomplete="off">
+      <div class="kv-lockico"><svg class="ico" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg></div>
+      <b>${fresh ? '设一个主密码' : '密码库已锁定'}</b>
+      <p>${fresh ? '以后只要记住这一个密码。密码、验证码、API 密钥都用它加密。' : '输入主密码打开'}</p>
+      <input class="input" id="kv-pw" type="password" autocomplete="new-password" placeholder="主密码${fresh ? `（至少 ${K.st.min_password} 个字符，越长越好）` : ''}">
+      ${fresh ? '<input class="input" id="kv-pw2" type="password" autocomplete="new-password" placeholder="再输一次">' : ''}
+      <div class="sv-f-err" id="kv-err"></div>
+      <button class="btn btn-primary" id="kv-go">${idle}</button>
+      ${fresh ? '<p class="kv-warn">主密码忘了谁也找不回来，里面的东西就打不开了。请把它抄在纸上收好。</p>' : ''}
+      <a class="kv-link" id="kv-alt">${fresh ? '我有备份文件，从备份恢复' : '忘了主密码？'}</a>
+      ${fresh && K.st.sync.servers.length ? '<a class="kv-link" id="kv-remote">从服务器恢复</a>' : ''}</form>`;
+    const err = (t) => { $('#kv-err').textContent = t; }, go = $('#kv-go');
+    box.querySelector('form').onsubmit = async (e) => {
+      e.preventDefault();
+      const pw = $('#kv-pw').value;
+      if (go.disabled) return;
+      if (!pw) { err('先输入主密码'); return; }
+      if (fresh && pw.length < K.st.min_password) { err(`主密码至少 ${K.st.min_password} 个字符`); return; }
+      if (fresh && pw !== $('#kv-pw2').value) { err('两次输入的不一样'); return; }
+      err(''); go.disabled = true; go.textContent = fresh ? '正在创建…' : '正在解锁…';
+      const r = fresh ? await api.vault_create(pw) : await api.vault_unlock(pw);
+      if (!go.isConnected) return;
+      if (!r.ok) { go.disabled = false; go.textContent = idle; err(r.error); $('#kv-pw').select(); return; }
+      await kvEnter();
+    };
+    if ($('#kv-remote')) $('#kv-remote').onclick = (e) => kvRemote(e.currentTarget);
+    $('#kv-alt').onclick = async (e) => {
+      if (fresh) {
+        if (await kvDialog(() => api.vault_restore())) { K.st = await api.vault_status(); kvRender(); $('#kv-pw').focus(); toast('已恢复，用备份时的主密码打开', 'success'); }
+        return;
+      }
+      popup(e.currentTarget, [{ header: '忘了就打不开了，只能重新建一个空的库' },
+        { html: '<span class="menu-label" style="color:var(--danger)">收起旧库，重新开始</span><small>旧文件会留着</small>', run: async () => {
+          const name = kvOk(await api.vault_set_aside());
+          if (name) { K.st = await api.vault_status(); kvRender(); toast(`旧库改名为 ${name}，在 data 文件夹里`); }
+        } }]);
+    };
+  }
+  // 从服务器恢复：先选服务器（只有一台就跳过），再选哪一天的
+  async function kvRemote(link) {
+    const list = K.st.sync.servers;
+    const pick = async (s) => {
+      if (link.dataset.busy) return;
+      link.dataset.busy = 1; link.textContent = `正在连接 ${s.name}…`;
+      const vs = kvOk(await api.vault_remote_versions(s.id));
+      delete link.dataset.busy; link.textContent = '从服务器恢复';
+      if (!vs || !link.isConnected) return;
+      if (!vs.length) { toast(`${s.name} 上还没有密码库备份`, 'error'); return; }
+      const when = (t) => new Date(t * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      popup(link, [{ header: '恢复哪一份？' }, ...vs.map((v) => ({ label: v.name === 'vault.json' ? '最新的' : v.name.includes('other-') ? '被别的电脑换下来的' : '当天最后的样子', hint: when(v.at), run: async () => {
+        const r = await api.vault_remote_restore(s.id, v.name);
+        if (!r.ok) { kvOk(r); return; }
+        K.st = await api.vault_status(); if (!K.open) return;
+        kvRender(); $('#kv-pw').focus(); toast('已恢复，用当时的主密码打开', 'success');
+      } }))]);
+    };
+    if (list.length === 1) pick(list[0]);
+    else popup(link, [{ header: '从哪台服务器？' }, ...list.map((s) => ({ label: s.name, run: () => pick(s) }))]);
+  }
+  async function kvEnter() {
+    K.st = await api.vault_status(); K.touched = Date.now();
+    if (!K.open) return;
+    kvRender(); await kvLoad(); kvTick();
+    if (K.open && K.st.unlocked) $('#kv-q').focus();
+    syncHold();
+  }
+  // 打开系统的选文件窗口时别把面板收起来
+  async function kvDialog(fn) {
+    K.dialog = true; syncHold();
+    try { return kvOk(await fn()); } finally { K.dialog = false; syncHold(); }
+  }
+
+  // ---- 列表
+  function kvMatch(i) {
+    return i.kind === K.tab && K.q.toLowerCase().split(/\s+/).every((w) => [i.title, i.username, i.account, i.url, i.env].some((v) => (v || '').toLowerCase().includes(w)));
+  }
+  function kvSub(i) {
+    if (i.kind === 'login') return i.username || i.url;
+    if (i.kind === 'totp') return i.account !== i.title ? i.account : '';
+    return [i.env !== i.title ? i.env : '', i.tail ? `••••${i.tail}` : ''].filter(Boolean).join(' · ');
+  }
+  function kvList() {
+    const box = $('#kv-list'), all = K.items.filter((i) => i.kind === K.tab), rows = all.filter(kvMatch), t = KV[K.tab];
+    if (!rows.length) {
+      box.innerHTML = K.form ? '' : `<div class="kv-empty"><b>${all.length ? '没找到' : t.empty}</b>${all.length ? '' : `<p>${t.tip}</p>`}</div>`;
+      return;
+    }
+    box.innerHTML = rows.map((i) => {
+      const sub = kvSub(i), otp = i.kind === 'totp';
+      const act = otp
+        ? `<span class="kv-code" data-id="${i.id}">${kvFmt(K.codes[i.id])}</span><span class="kv-ring" data-p="${i.period}" data-slot="${Math.floor(Date.now() / 1000 / i.period)}"><b></b></span><button class="icon-btn kv-more" data-more title="详情">⋯</button>`
+        : i.has_secret ? `<button class="btn btn-sm kv-quick" data-copy="${i.kind === 'login' ? 'password' : 'key'}">复制${i.kind === 'login' ? '密码' : '密钥'}</button>` : '';
+      return `<div class="ph-card kv-row${K.sel === i.id ? ' open' : ''}" data-id="${i.id}">
+        <div class="kv-head"${otp ? ' title="点一下复制验证码"' : ''}><i class="kv-ava" style="--c:${kvColor(i.title)}">${esc([...i.title][0].toUpperCase())}</i>
+          <div class="kv-name"><b>${esc(i.title)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${act}</div>
+        ${K.sel === i.id ? kvDetail(i) : ''}</div>`;
+    }).join('');
+    kvTick();
+  }
+  function kvDetail(i) {
+    const keys = { login: ['username', 'password', 'url', 'note'], totp: ['account', 'secret'], api: ['key', 'env', 'url', 'note'] }[i.kind];
+    const line = (k) => {
+      const sec = ['password', 'secret', 'key', 'note'].includes(k);
+      if (sec ? !(k === 'note' ? i.has_note : i.has_secret) : !i[k]) return '';
+      const val = sec ? (K.show[k] && K.full ? esc(K.full[k]) : '••••••••••') : k === 'url' ? `<a data-url>${esc(i.url)}</a>` : esc(i[k]);
+      return `<div class="kv-f"><label>${k === 'url' && i.kind === 'api' ? '接口地址' : KV_LABEL[k]}</label><span class="${sec && k !== 'note' ? 'mono' : ''}">${val}</span>
+        ${sec ? `<button class="icon-btn" data-show="${k}" title="${K.show[k] ? '隐藏' : '显示'}">${EYE}</button>` : ''}<button class="icon-btn" data-copy="${k}" title="复制">${COPY}</button></div>`;
+    };
+    return `<div class="kv-detail">${keys.map(line).join('')}<div class="kv-ops"><a data-edit>编辑</a><a data-del class="del">删除</a></div></div>`;
+  }
+  async function kvCopy(id, field) {
+    const sec = kvOk(await api.vault_copy(id, field));
+    if (sec === undefined) return;
+    toast(`已复制${field === 'code' ? '验证码' : KV_LABEL[field]}${sec ? `，${sec} 秒后自动清掉` : ''}`, 'success');
+  }
+  function kvAskDelete(anchor, i) {
+    popup(anchor, [{ header: i.kind === 'totp' ? '先确认网站已关掉两步验证，不然会登录不上' : '删除后不能撤销' },
+      { html: `<span class="menu-label" style="color:var(--danger)">删除「${esc(i.title)}」</span>`, run: async () => {
+        const r = await api.vault_delete(i.id);
+        if (!r.ok) { kvOk(r); return; }
+        toast('已删除');
+        if (K.form && K.form.id === i.id) kvEdit(null);
+        kvLoad();
+      } }]);
+  }
+  $('#kv-list').addEventListener('click', async (e) => {
+    const row = e.target.closest('.kv-row'); if (!row) return;
+    const id = row.dataset.id, i = K.items.find((x) => x.id === id), hit = (s) => e.target.closest(s);
+    if (!i) return;
+    if (hit('[data-copy]')) { kvCopy(id, hit('[data-copy]').dataset.copy); return; }
+    if (hit('[data-url]')) { kvOk(await api.vault_open_url(id)); return; }
+    if (hit('[data-show]')) {
+      const k = hit('[data-show]').dataset.show;
+      if (K.show[k]) K.show[k] = false;
+      else { const full = kvOk(await api.vault_get(id)); if (!full || K.sel !== id) return; K.full = full; K.show[k] = true; }
+      kvList(); return;
+    }
+    if (hit('[data-edit]')) { const full = kvOk(await api.vault_get(id)); if (full) kvEdit(full); return; }
+    if (hit('[data-del]')) { kvAskDelete(hit('[data-del]'), i); return; }
+    if (!hit('.kv-head')) return;
+    if (i.kind === 'totp' && !hit('[data-more]')) { kvCopy(id, 'code'); return; }
+    K.sel = K.sel === id ? null : id; K.full = null; K.show = {}; kvTouch(); kvList();
+  });
+
+  // ---- 添加 / 编辑
+  function kvEdit(item) {
+    K.form = item; K.sel = null; K.full = null; K.show = {};
+    kvForm(); kvList(); $('#kv-scroll').scrollTop = 0;
+    const f = $('#kv-form input'); if (item && f) f.focus();
+    syncHold();
+  }
+  function kvForm() {
+    const box = $('#kv-form'), f = K.form;
+    if (!f) { box.innerHTML = ''; return; }
+    const v = (k) => esc(f[k] == null ? '' : f[k]);
+    const inp = (k, ph, extra = '') => `<input class="input" name="${k}" value="${v(k)}" placeholder="${ph}" spellcheck="false" autocomplete="off" ${extra}>`;
+    const opts = (list, cur) => list.map((n) => `<option${n === cur ? ' selected' : ''}>${n}</option>`).join('');
+    const note = `<textarea class="input" name="note" rows="2" placeholder="备注（也会加密），比如恢复码">\n${v('note')}</textarea>`;
+    const odd = f.id && (f.digits !== 6 || f.period !== 30 || f.algo !== 'SHA1');
+    const body = {
+      login: () => `${inp('title', '名字，如 GitHub')}${inp('url', '网址，如 github.com')}${inp('username', '用户名 / 邮箱')}
+        <div class="kv-pwrow">${inp('password', '密码', 'data-mono')}<button type="button" class="btn btn-sm" id="kv-gen">生成</button></div>${note}`,
+      totp: () => `${f.id ? '' : '<div class="kv-scan"><button type="button" class="btn btn-sm" data-imp="screen">扫屏幕上的二维码</button><button type="button" class="btn btn-sm" data-imp="clipboard">用剪贴板里的截图</button></div><div class="kv-or">或者手动填</div>'}
+        ${inp('title', '名字，如 GitHub')}${inp('account', '账号（可不填）')}${inp('secret', '密钥，或 otpauth:// 链接', 'data-mono')}
+        <details${odd ? ' open' : ''}><summary>高级（一般不用改）</summary><div class="kv-adv">
+          <label>位数<select class="input" name="digits">${opts([6, 7, 8], f.digits || 6)}</select></label>
+          <label>周期（秒）<input class="input" name="period" value="${esc(f.period || 30)}" inputmode="numeric"></label>
+          <label>算法<select class="input" name="algo">${opts(['SHA1', 'SHA256', 'SHA512'], f.algo || 'SHA1')}</select></label></div></details>`,
+      api: () => `${inp('title', '名字，如 OpenAI 个人号')}${inp('key', 'API 密钥', 'data-mono')}${inp('env', '环境变量名（可不填），如 OPENAI_API_KEY')}${inp('url', '接口地址（可不填）')}${note}`,
+    }[f.kind]();
+    box.innerHTML = `<form class="ph-card sv-form kv-form" autocomplete="off"><b>${f.id ? '编辑' : '添加'}${kvName(f.kind)}</b>${body}<div class="sv-f-err"></div>
+      <div class="sv-form-actions"><button class="btn btn-primary btn-sm">保存</button><button type="button" class="btn btn-sm" data-cancel>取消</button></div></form>`;
+    const form = box.querySelector('form'), field = (n) => form.elements.namedItem(n);
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const r = await api.vault_save({ id: f.id, kind: f.kind, ...Object.fromEntries(new FormData(form)) });
+      if (!r.ok && !r.locked) { form.querySelector('.sv-f-err').textContent = r.error; return; }
+      if (kvOk(r)) { toast('已保存', 'success'); kvEdit(null); kvLoad(); }
+    };
+    form.querySelector('[data-cancel]').onclick = () => kvEdit(null);
+    form.querySelectorAll('[data-imp]').forEach((b) => b.onclick = () => kvImport(b.dataset.imp));
+    if ($('#kv-gen')) $('#kv-gen').onclick = async (e) => {
+      const make = async (n, s) => { const pw = await api.vault_generate(n, s); if (form.isConnected) field('password').value = pw; };
+      if (!field('password').value) { make(20, true); return; }
+      popup(e.currentTarget, [{ header: '换成新的随机密码' }, { label: '20 位，带符号', run: () => make(20, true) }, { label: '20 位，只有字母数字', run: () => make(20, false) }, { label: '12 位，只有字母数字', run: () => make(12, false) }, { label: '32 位，带符号', run: () => make(32, true) }]);
+    };
+  }
+
+  // ---- 导入、备份、改主密码
+  async function kvImport(how) {
+    const r = await kvDialog(() => api.vault_import(how));
+    if (!r) return;
+    const got = Object.entries(r.kinds).filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
+    const names = got.map(([k, n]) => `${n} 个${kvName(k)}`).join('、');
+    const rest = [r.dup ? `${r.dup} 个已经有了` : '', r.bad ? `${r.bad} 个认不出或不支持` : ''].filter(Boolean).join('，');
+    toast(names ? `导入了 ${names}${rest ? `；${rest}` : ''}` : rest || '里面没有账号', names ? 'success' : 'error');
+    if (!names) return;
+    K.tab = got[0][0]; K.form = null; K.q = ''; $('#kv-q').value = '';
+    kvRender(); await kvLoad();
+    if (how === 'file') toast('原来的导出文件没有加密，记得删掉');
+  }
+  function kvChangePw() {
+    kvEdit(null);
+    const box = $('#kv-form');
+    box.innerHTML = `<form class="ph-card sv-form kv-form" autocomplete="off"><b>改主密码</b>
+      <input class="input" type="password" name="old" placeholder="现在的主密码" autocomplete="new-password">
+      <input class="input" type="password" name="pw" placeholder="新主密码（至少 ${K.st.min_password} 个字符）" autocomplete="new-password">
+      <input class="input" type="password" name="pw2" placeholder="再输一次新主密码" autocomplete="new-password">
+      <small class="sv-f-tip">本机的自动备份会一起清掉。你自己另存过的备份文件还是用旧主密码打开，改完最好重新备份一次。</small><div class="sv-f-err"></div>
+      <div class="sv-form-actions"><button class="btn btn-primary btn-sm">改好</button><button type="button" class="btn btn-sm" data-cancel>取消</button></div></form>`;
+    const form = box.querySelector('form'), err = form.querySelector('.sv-f-err'), val = (n) => form.elements.namedItem(n).value;
+    form.elements.namedItem('old').focus(); syncHold();
+    form.querySelector('[data-cancel]').onclick = () => kvEdit(null);
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      if (val('pw') !== val('pw2')) { err.textContent = '两次输入的新主密码不一样'; return; }
+      const r = await api.vault_change_password(val('old'), val('pw'));
+      if (!r.ok && !r.locked) { err.textContent = r.error; return; }
+      if (r.ok) { toast('主密码已更换', 'success'); kvEdit(null); } else kvOk(r);
+    };
+  }
+  function kvSyncMenu() {
+    const y = K.st.sync, set = async (id) => { K.st.sync = await api.vault_set_server(id); kvSync(); };
+    if (!y.servers.length) return { label: '同步到服务器', hint: '先添加服务器', run: () => openPhone(null, 'server') };
+    const sub = [...y.servers.map((s) => ({ label: s.name, checked: s.id === y.server, run: () => set(s.id) })), { label: '不同步', checked: !y.server, run: () => set('') }];
+    if (y.server) sub.push('-', { label: '马上同步一次', run: async () => { K.st.sync = await api.vault_sync_now(); kvSync(); const s = K.st.sync; toast(s.state === 'ok' ? '服务器上已经是最新的' : s.error || '还没传完', s.state === 'ok' ? 'success' : 'error'); } });
+    return { label: '同步到服务器', hint: y.name || '没开', sub };
+  }
+  $('#kv-menu').onclick = (e) => popup(e.currentTarget, [
+    kvSyncMenu(),
+    { label: '从文件导入…', hint: '密码 CSV、验证器、.env', run: () => kvImport('file') },
+    { label: '扫屏幕上的二维码', run: () => kvImport('screen') },
+    { label: '从剪贴板导入', hint: '截图或链接', run: () => kvImport('clipboard') },
+    '-',
+    { label: '备份到文件…', hint: '加密的', run: async () => { if (await kvDialog(() => api.vault_export())) toast('已备份，恢复时要用现在的主密码', 'success'); } },
+    { label: '改主密码…', run: kvChangePw },
+    { label: '自动锁定', hint: K.st.minutes ? `${K.st.minutes} 分钟没用` : '只在锁屏时', sub: [[1, '1 分钟'], [5, '5 分钟'], [10, '10 分钟'], [30, '30 分钟'], [60, '1 小时'], [0, '只在 Windows 锁屏和退出时']].map(([n, name]) => (
+      { label: name, checked: K.st.minutes === n, run: async () => { K.st.minutes = await api.vault_set_minutes(n); } })) },
+  ], 'settings');
+  $('#kv-lock').onclick = () => api.vault_lock();
+  $('#kv-add').onclick = () => (K.form && !K.form.id ? kvEdit(null) : kvEdit({ kind: K.tab }));
+  $('#kv-tabs').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b || b.dataset.k === K.tab) return;
+    K.tab = b.dataset.k; K.q = ''; $('#kv-q').value = ''; K.form = null; K.sel = null; K.full = null; K.show = {};
+    kvTouch(); kvRender(); syncHold();
+  };
+  $('#kv-q').addEventListener('input', () => { K.q = $('#kv-q').value.trim(); kvList(); });
+
+  async function openVault() {
+    if (S.open) closeSearch();
+    if (P.open) closePhone();
+    if (N.open) closeNote(false);
+    K.open = true; app.classList.add('vaulting');
+    K.st = await api.vault_status();
+    if (!K.open) return;
+    if (K.st.unlocked) { api.vault_touch(); await kvEnter(); } else { kvForget(); kvRender(); $('#kv-pw').focus(); }
+    syncHold();
+  }
+  function closeVault(focusInput = true) {
+    K.open = false; app.classList.remove('vaulting'); clearTimeout(K.timer);
+    kvForget(); $('#kv-form').innerHTML = ''; $('#kv-list').innerHTML = ''; $('#kv-gate').innerHTML = '';   // 页面里不留内容，下次打开重新取
+    closePop(); syncHold();
+    if (focusInput) input.focus();
+  }
+  $('#btn-vault').onclick = () => (K.open ? closeVault() : openVault());
+  $('#kv-close').onclick = () => closeVault();
+  $('#vault').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.isComposing) return;
+    e.preventDefault(); e.stopPropagation();
+    if (pop) closePop(); else if ($('#kv-form').innerHTML) kvEdit(null); else closeVault();
+  });
+  $('#vault').addEventListener('input', () => { kvTouch(); syncHold(); });
+  $('#vault').addEventListener('focusin', syncHold);
+  $('#vault').addEventListener('focusout', () => setTimeout(syncHold, 0));
 
   // ---------------- 启动 ----------------
   applyTheme();

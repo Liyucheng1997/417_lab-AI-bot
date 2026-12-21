@@ -2,6 +2,8 @@
 #   产物：dist\MyAIBot-Setup-v<版本>.exe   完整安装包（默认装到 D:\my softwares\My AI Bot）
 #         dist\MyAIBot-Update-v<版本>.exe  更新包（不含 OCR 引擎，客户端内更新下载的就是它）
 #   需要 Inno Setup 6（choco install innosetup）。发布到 GitHub：release.ps1
+#   -UpdateOnly：只打更新包，不打完整安装包（本机换版本用，见 install_local.ps1；省掉一半时间）
+param([switch]$UpdateOnly)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $py = '.venv\Scripts\python.exe'
@@ -40,8 +42,10 @@ robocopy phone\scrcpy "$out\phone\scrcpy" /E /NFL /NDL /NJH /NJS /NP | Out-Null
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw '没有找到 Inno Setup 6，先运行：choco install innosetup' }
-& $iscc /Q "/DAppVersion=$version" installer\MyAIBot.iss                    # 完整安装包
-if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
+if (-not $UpdateOnly) {
+    & $iscc /Q "/DAppVersion=$version" installer\MyAIBot.iss                # 完整安装包
+    if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
+}
 & $iscc /Q "/DAppVersion=$version" /DUpdatePackage installer\MyAIBot.iss    # 更新包
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 编译失败' }
 Get-Item "dist\MyAIBot-*-v$version.exe" | ForEach-Object { Write-Host ("OK -> {0} ({1} MB)" -f $_.FullName, [int]($_.Length / 1MB)) }

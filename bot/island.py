@@ -43,11 +43,12 @@ RED = (255, 69, 58)
 TOP = 6            # 胶囊离屏幕顶部
 MARGIN = 14        # 胶囊四周留给阴影的位置
 MAX_W, MAX_H = 384, 132
+SUB_W = 372        # 听书字幕时小胶囊的宽度
 
 LABELS = {
     "screenshot": "截图", "click": "点击", "type_text": "输入文字", "press_keys": "按键", "scroll": "滚动",
     "drag": "拖动", "move_mouse": "移动鼠标", "open": "打开", "list_windows": "查看窗口",
-    "click_text": "点击", "ask_bot": "交给主 Bot",
+    "click_text": "点击", "ask_bot": "交给主 Bot", "remember": "记下了", "forget": "忘掉",
     "focus_window": "切换窗口", "inspect_window": "读取界面", "click_element": "点击控件",
     "get_clipboard": "读剪贴板", "set_clipboard": "写剪贴板", "wait": "等待", "list_apps": "查找软件",
     "list_processes": "查看进程", "screen_info": "屏幕信息", "find_files": "找文件", "PowerShell": "运行命令",
@@ -86,6 +87,10 @@ def _fmt(sec: float) -> str:
 
 
 # ====================================================================== 正在播放（Windows 媒体控制）
+# 这些播放器把「正在读的那句」放在媒体信息的「专辑」一栏，灵动岛拿它当一行字幕
+SUBTITLE_APPS = ("aireader",)   # AI Reader 听书：com.liyucheng.aireader
+
+
 class Media:
     """读系统「正在播放」（SMTC）：凡是接入了 Windows 媒体控制的播放器都行。"""
 
@@ -115,8 +120,9 @@ class Media:
                 await self._poll(mgr)
             except Exception as e:
                 print("灵动岛：正在播放出错：", e)
+            i = self.info  # 听书时一句几秒就换，查得勤一点，字幕才跟得上
             try:
-                await asyncio.wait_for(self._kick.wait(), 1.0)
+                await asyncio.wait_for(self._kick.wait(), 0.25 if i and i["line"] and i["playing"] else 1.0)
             except asyncio.TimeoutError:
                 pass
             self._kick.clear()
@@ -157,12 +163,14 @@ class Media:
         if self._art_key != key:
             self._art_key = key
             art = await self._read_art(props)
-        info = {"title": title, "artist": " ".join((props.artist or "").split()), "playing": status == 4,
+        app = pick.source_app_user_model_id or ""
+        line = " ".join((props.album_title or "").split()) if any(a in app.lower() for a in SUBTITLE_APPS) else ""
+        info = {"title": title, "artist": " ".join((props.artist or "").split()), "line": line, "playing": status == 4,
                 "pos": max(0.0, min(pos, dur or pos)), "dur": dur, "at": time.perf_counter(),
                 "app": pick.source_app_user_model_id, "art": art}
         old = self.info
         self.info = info
-        if not old or old.get("art") is not art or any(old.get(k) != info[k] for k in ("title", "artist", "playing")) \
+        if not old or old.get("art") is not art or any(old.get(k) != info[k] for k in ("title", "artist", "line", "playing")) \
                 or abs(old.get("pos", 0) + (info["at"] - old["at"] if old.get("playing") else 0) - info["pos"]) > 2:
             self.on_change()
 
@@ -391,7 +399,7 @@ class Island:
 
     def _compact_w(self) -> float:
         m = self.media.info
-        key = (self.work and self.work["label"], m and m["title"], m and m["playing"])
+        key = (self.work and self.work["label"], m and m["title"], m and m["playing"], bool(m and m["line"]))
         if self._cw and self._cw[0] == key:
             return self._cw[1]
         w = self._compact_w_calc()
@@ -405,6 +413,8 @@ class Island:
         if self.work:
             tw = min(d.textlength(self.work["label"], font=self.f_text) / s, 170)
             return max(150, 14 + 18 + 9 + tw + (36 if m and m["playing"] else 16))
+        if m and m["line"]:   # 字幕：固定宽度，不然每换一句胶囊就伸缩一下
+            return SUB_W
         if m:
             tw = min(d.textlength(m["title"], font=self.f_text) / s, 150)
             return max(150, 6 + 24 + 9 + tw + 12 + 20 + 14)
@@ -741,6 +751,10 @@ class Island:
                 d.text((ox + 41 * s, cy), label, font=self.f_text, fill=ink, anchor="lm")
                 if m and m["playing"]:
                     self._bars(img, ox + W - 30 * s, cy, 14 * s, now, True)
+            elif m and m["line"]:   # 听书：一行字幕，放不下就往左滚
+                self._art(img, ox + 6 * s, cy - 12 * s, 24 * s, 7 * s)
+                self._marquee(img, d, ox + 39 * s, cy, m["line"], self.f_text, ink, W - (39 + 44) * s, now)
+                self._bars(img, ox + W - 32 * s, cy, 14 * s, now, m["playing"])
             elif m:
                 self._art(img, ox + 6 * s, cy - 12 * s, 24 * s, 7 * s)
                 title = self._fit(d, m["title"], self.f_text, 150 * s)
@@ -795,8 +809,11 @@ class Island:
             maxw = W - (tx - ox) - 58 * s
             d.text((tx, oy + 34 * s), self._fit(d, m["title"], self.f_title, maxw), font=self.f_title, fill=ink,
                    anchor="ls")
-            d.text((tx, oy + 56 * s), self._fit(d, m["artist"] or "未知歌手", self.f_text, maxw), font=self.f_text,
-                   fill=sub, anchor="ls")
+            if m["line"]:   # 听书：第二行是正在读的那句
+                self._marquee(img, d, tx, oy + 51 * s, m["line"], self.f_text, sub, maxw, now)
+            else:
+                d.text((tx, oy + 56 * s), self._fit(d, m["artist"] or "未知歌手", self.f_text, maxw), font=self.f_text,
+                       fill=sub, anchor="ls")
             self._button(img, ox + W - 32 * s, oy + 36 * s, 16 * s, "\ue99a", "panel", font=self.f_icon_small)
             # 进度条
             pos, dur = self.media.position(), m["dur"]

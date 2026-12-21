@@ -25,3 +25,5 @@ soundfile>=0.13
 SoundCard>=0.4.3
 livekit>=1.0
 pypinyin>=0.55
+cryptography>=44
+zxing-cpp>=2.3

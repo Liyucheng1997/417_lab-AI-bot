@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .tools import desktop  # 先导入：设置 DPI 感知
 from .tools import phone as phone_tools
-from . import blog, dock, fileindex, gemini, island, phone, redact, server, shellicon, sop, suggest, tokenstats, updater, usage, wifi
+from . import blog, dock, fileindex, gemini, island, phone, redact, server, shellicon, sop, suggest, tokenstats, updater, usage, vault, vaultsync, wifi
 from .agent import BotSession
 from .brand import make_icon
 from . import __version__
@@ -130,6 +130,21 @@ class Api:
         self._app.cfg.save_keys(voice_reply=str(bool(on)).lower())
         self._app.cfg.voice_reply = bool(on)  # 文件里写 true / false，内存里是布尔值
         return self._app.cfg.voice_reply
+
+    def set_voice_print(self, on: bool):
+        """只听我的声音（声纹）。还没录声纹时返回 False，界面会先让录。"""
+        return self._app.voice.set_print(bool(on))
+
+    def voice_enroll(self):
+        """开始录声纹（念十几秒话）。"""
+        self._app.voice.enroll()
+
+    def voice_enroll_cancel(self):
+        self._app.voice.cancel_enroll()
+
+    def voice_mine(self):
+        """「是我说的」：刚才因为不像主人的声音没理会的那句话，照做，并学进声纹。"""
+        self._app.voice.mine()
 
     def set_voice_sound(self, name: str):
         """换一个声音念回复（微软在线语音的名字，或 "system" = Windows 自带）。换完会念一句试听。"""
@@ -348,6 +363,118 @@ class Api:
     def set_noting(self, on: bool):
         self._app._noting = bool(on)
 
+    # ---------------- 密码库（密码、两步验证码、API 密钥）
+    def _vault(self, fn, key: str = "data"):
+        """跑一个密码库操作，把「锁着」「填错了」变成网页能显示的话。意外错误只记类型，不把内容写进日志。"""
+        try:
+            return {"ok": True, key: fn()}
+        except vault.Locked as e:
+            return {"ok": False, "locked": True, "error": str(e)}
+        except vault.VaultError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception as e:
+            print("密码库出错：", type(e).__name__)
+            return {"ok": False, "error": f"出错了（{type(e).__name__}）"}
+
+    def vault_status(self):
+        return {**self._app.vault.status(), "minutes": self._app.cfg.vault_lock_minutes,
+                "sync": self._app.vault_sync.status()}
+
+    def vault_create(self, password: str):
+        return self._vault(lambda: self._app.vault.create(password))
+
+    def vault_unlock(self, password: str):
+        return self._vault(lambda: self._app.vault.unlock(password))
+
+    def vault_lock(self):
+        self._app.vault.lock()
+
+    def vault_touch(self):
+        self._app.vault.touch()
+
+    def vault_change_password(self, old: str, new: str):
+        return self._vault(lambda: self._app.vault.change_password(old, new))
+
+    def vault_set_minutes(self, minutes):
+        self._app.cfg.save_keys(vault_lock_minutes=max(0, int(minutes)))
+        return self._app.cfg.vault_lock_minutes
+
+    def vault_items(self):
+        """所有条目，不含密码、密钥和备注。"""
+        return self._vault(self._app.vault.items)
+
+    def vault_get(self, iid: str):
+        """一条的全部内容（点「显示」「编辑」时）。"""
+        return self._vault(lambda: self._app.vault.get(iid))
+
+    def vault_codes(self):
+        return self._vault(self._app.vault.codes)
+
+    def vault_save(self, form: dict):
+        return self._vault(lambda: self._app.vault.save(form))
+
+    def vault_delete(self, iid: str):
+        return self._vault(lambda: self._app.vault.delete(iid))
+
+    def vault_copy(self, iid: str, field: str):
+        return self._vault(lambda: self._app.vault.copy(iid, field))
+
+    def vault_generate(self, length: int = 20, symbols: bool = True):
+        return vault.generate(length, symbols)
+
+    def vault_open_url(self, iid: str):
+        import webbrowser
+        return self._vault(lambda: webbrowser.open(self._app.vault.url(iid)))
+
+    def _pick(self, save: bool = False, **kw) -> str | None:
+        kind = webview.FileDialog.SAVE if save else webview.FileDialog.OPEN
+        got = self._app.window.create_file_dialog(kind, **kw)
+        return (got if isinstance(got, str) else got[0]) if got else None
+
+    def vault_import(self, how: str):
+        """导入：file 选文件，clipboard 剪贴板，screen 屏幕上的二维码。取消选文件时 data 是 None。"""
+        v = self._app.vault
+        if how == "clipboard":
+            return self._vault(v.import_clipboard)
+        if how == "screen":
+            return self._vault(v.import_screen)
+        path = self._pick(file_types=("导出的账号或二维码 (*.csv;*.txt;*.json;*.env;*.png;*.jpg;*.jpeg;*.webp;*.bmp)",
+                                      "所有文件 (*.*)"))
+        return self._vault(lambda: v.import_file(path) if path else None)
+
+    def vault_export(self):
+        path = self._pick(save=True, save_filename=f"Bot密码库备份-{datetime.now():%Y%m%d}.json")
+        return self._vault(lambda: (self._app.vault.export_to(path), path)[1] if path else None)
+
+    def vault_restore(self):
+        path = self._pick(file_types=("密码库备份 (*.json)",))
+        return self._vault(lambda: (self._app.vault.restore_from(path), True)[1] if path else None)
+
+    def vault_set_aside(self):
+        return self._vault(self._app.vault.set_aside)
+
+    def vault_set_server(self, sid: str):
+        """改动后自动传到哪台服务器（空 = 不传）。"""
+        cfg = self._app.cfg
+        sid = sid if any(s["id"] == sid for s in server.load()) else ""
+        cfg.save_keys(vault_server=f'"{sid}"')   # 编号可能全是数字，YAML 里要引起来
+        cfg.vault_server = sid
+        self._app.vault_sync.changed()
+        return self._app.vault_sync.status()
+
+    def vault_sync_now(self):
+        self._app.vault_sync.push()
+        return self._app.vault_sync.status()
+
+    def vault_remote_versions(self, sid: str):
+        return self._vault(lambda: self._app.vault_sync.versions(sid))
+
+    def vault_remote_restore(self, sid: str, name: str):
+        r = self._vault(lambda: self._app.vault_sync.restore(sid, name))
+        if r["ok"]:
+            self.vault_set_server(sid)   # 从哪台恢复的，以后就接着同步到哪台
+        return r
+
     # ---------------- 手机投屏
     def phone_state(self):
         return self._app.phone_state()
@@ -464,6 +591,8 @@ class BotApp:
         self._searching = False   # 网页里文件搜索开着
         self._noting = False      # 网页里随手记开着
         self.blog = blog.Blog()
+        self.vault = vault.Vault(self.emit, lambda: self.cfg.vault_lock_minutes)
+        self.vault_sync = vaultsync.VaultSync(self.vault, lambda: str(self.cfg.vault_server or ""), self.emit)
         self._suggesting = False
         self._quitting = False
         self.edge: dock.EdgeHandle | None = None
@@ -829,6 +958,9 @@ class BotApp:
             for tid, frame in sys._current_frames().items():
                 print(f"--- thread {tid}\n" + "".join(traceback.format_stack(frame)))
             return
+        if msg.get("cmd") == "quit":  # MyAIBot.exe --quit：好好退出（install_local.ps1 换版本之前用）
+            threading.Thread(target=self.quit, daemon=True, name="quit").start()
+            return
         if msg.get("cmd") == "show":  # 又双击了一次 exe / 开始菜单
             self.auto_hidden = False
             self.show()
@@ -1113,6 +1245,9 @@ class BotApp:
         if self._quitting:
             return
         self._quitting = True
+        self.vault.clear_clipboard()  # 刚复制的密码别留在剪贴板里
+        self.vault.lock()
+        self.vault_sync.flush()       # 刚改的还没传到服务器：抓紧传一下
         try:
             if self.voice and self.voice.active:
                 self.submit(self.voice._stop()).result(timeout=4)
@@ -1177,6 +1312,7 @@ class BotApp:
             threading.Thread(target=hotkey_loop, args=(self.cfg.voice_hotkey, self.toggle_voice), daemon=True,
                              name="voice-hotkey").start()
         self.files.start()
+        self.vault_sync.start()
         tokenstats.warm_up(delay=45)  # 第一次要读几个 GB 的会话记录：等开机忙完再在后台读
         sop.listen(self.on_sop_message)
         sop.start()  # 截图 / OCR / 快捷短语，几百毫秒就绪，不等面板
@@ -1201,7 +1337,9 @@ def main() -> None:
         ipc = win32gui.FindWindow(None, sop.BOT_WINDOW)
         if ipc:
             user32.AllowSetForegroundWindow(0xFFFFFFFF)  # ASFW_ANY：让已运行的那个可以抢到前台
-            sop._send_copydata(ipc, json.dumps({"cmd": "show"}))
+            sop._send_copydata(ipc, json.dumps({"cmd": "quit" if "--quit" in sys.argv else "show"}))
+        return
+    if "--quit" in sys.argv:   # 本来就没在运行
         return
     (ROOT / "data").mkdir(exist_ok=True)
     sys.stdout = sys.stderr = open(ROOT / "data" / "app.log", "a", encoding="utf-8", buffering=1)

@@ -337,10 +337,13 @@ class EchoCanceller:
 
 class Listener:
     """开着麦克风一直听。事件（在后台线程里回调）：
-    ready / speech_start / partial{text} / final{text, seconds, ms} / level{v} / error{message}"""
+    ready / speech_start / partial{text} / final{text, seconds, ms, samples, voice} / level{v} / error{message}
+    final 里的 samples 是这句话的声音；voice 是它和主人声纹的相似度（没给 judge、话太短判断不了时是 None）。"""
 
-    def __init__(self, emit: Emit, language: str = "zh", device: str = "", cancel_echo: bool = True):
+    def __init__(self, emit: Emit, language: str = "zh", device: str = "", cancel_echo: bool = True,
+                 judge: Callable[[np.ndarray], float | None] | None = None):
         self.emit = emit
+        self.judge = judge          # 声纹比对（voiceprint.VoicePrint.score）；可以随时换、随时设成 None
         self.language = language
         self.device = device
         self.cancel_echo = cancel_echo   # 不听电脑自己放的声音（可以随时改，马上生效）
@@ -463,7 +466,13 @@ class Listener:
                     vad.pop()
                     t0 = time.perf_counter()
                     text = transcribe(samples, self.language)
-                    self.emit("final", {"text": text, "seconds": len(samples) / RATE,
+                    voice, judge = None, self.judge
+                    if judge is not None and text:
+                        try:
+                            voice = judge(samples)
+                        except Exception as e:
+                            print("语音：声纹比对出错（这句照常放行）：", repr(e))
+                    self.emit("final", {"text": text, "seconds": len(samples) / RATE, "samples": samples, "voice": voice,
                                         "ms": round((time.perf_counter() - t0) * 1000)})
                     buf = gate = np.zeros(0, dtype=np.float32)
                     offset, started = 0, False

@@ -291,7 +291,12 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 .vb-end { flex: none; height: 24px; padding: 0 11px; border: 0; border-radius: 99px; background: var(--fill); color: var(--text-2); font-size: 12px; font-weight: 500; transition: background 0.15s, color 0.15s; }
 .vb-end:hover { background: var(--fill-hover); color: var(--text); }
 .voice-chip { align-self: flex-end; font-size: 12px; color: var(--text-3); padding: 0 6px; margin-top: -4px; }
-.voice-chip.note { align-self: center; margin-top: 0; }
+/* 提示条叫 hint，不能叫 note：.note 是「随手记」那一页，平时 display: none，同名的提示条就跟着一起看不见了 */
+.voice-chip.hint { align-self: center; margin-top: 0; }
+.voice-chip.unsure { max-width: 92%; text-align: center; line-height: 1.6; }
+.voice-chip.unsure button { margin-left: 6px; height: 22px; padding: 0 10px; border: 0; border-radius: 99px; background: var(--fill); color: var(--text); font-size: 12px; font-weight: 500; transition: background 0.15s; }
+.voice-chip.unsure button:hover { background: var(--fill-hover); }
+.voice-chip.unsure button:disabled { opacity: 0.5; }
 .vs-progress { height: 4px; border-radius: 2px; background: var(--fill); margin: 0 0 12px; overflow: hidden; }
 .vs-progress i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--day); transition: width 0.3s var(--ease-out); }
 .vs-progress[hidden] { display: none; }
@@ -397,6 +402,9 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 @keyframes micLevelLoud { 0%, 100% { clip-path: inset(55% 0 0 0); } 30% { clip-path: inset(8% 0 0 0); } 60% { clip-path: inset(38% 0 0 0); } 80% { clip-path: inset(0 0 0 0); } }
 @keyframes micArc { 0%, 100% { transform: scale(1); opacity: 0.75; } 50% { transform: scale(1.08); opacity: 1; } }
 .menu-strong { font-weight: 600; }
+/* 录声纹的卡片：要念的那段话、刚听到的字 */
+.vp-passage { margin: 8px 0 2px; padding: 9px 12px; border-radius: 12px; background: var(--fill); color: var(--text); font-size: 13.5px; line-height: 1.75; }
+.vp-heard { margin: 6px 0 8px; color: var(--text-3); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #btn-phone.live { color: var(--accent-text); }
 #btn-phone.live::after { content: ''; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-color); box-shadow: 0 0 0 2px var(--bg); }
 .ph-top { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 6px 16px; flex: none; }
@@ -676,3 +684,83 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 .nt-skel { height: 58px; margin: 4px 0; border-radius: 14px; background: linear-gradient(90deg, var(--fill) 0%, var(--hover) 50%, var(--fill) 100%); background-size: 300% 100%; animation: shimmer 1.4s linear infinite; opacity: 0.6; }
 .nt-more { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 10px; }
 .nt-more .btn[hidden] { display: none; }
+
+/* ---------- 密码库（标题栏的钥匙） ---------- */
+.vault { display: none; flex: 1; min-height: 0; flex-direction: column; }
+#app.vaulting .vault { display: flex; animation: riseIn 0.25s var(--ease-out); }
+#app.vaulting > main, #app.vaulting > .composer, #app.vaulting > .update-bar, #app.vaulting > .search, #app.vaulting > .phone, #app.vaulting > .note { display: none; }
+#app.vaulting #btn-vault { color: var(--accent-text); background: var(--hover); }
+.vault [hidden] { display: none; }
+.kv-top-btns { flex: none; display: flex; gap: 2px; }
+.vault .ph-title { min-width: 0; }
+#kv-sub { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#kv-sub.err { color: var(--danger); }
+#kv-sub.warn { color: var(--accent-text); }
+.kv-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.kv-main .dv-tabs { flex: none; }
+.kv-bar { display: flex; align-items: center; gap: 8px; padding: 0 12px 10px; flex: none; }
+.kv-bar .input { flex: 1; min-width: 0; }
+.kv-bar .btn { height: 32px; padding: 0 16px; }
+
+/* 建库 / 解锁 */
+.kv-lockcard { display: flex; flex-direction: column; gap: 10px; margin-top: 8vh; padding: 26px 24px 18px; text-align: center; }
+.kv-lockico { display: flex; align-items: center; justify-content: center; width: 54px; height: 54px; margin: 0 auto 2px; border-radius: 16px; background: var(--primary-soft); color: var(--accent-text); }
+.kv-lockcard > b { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.kv-lockcard p { margin: 0 0 4px; font-size: 12.5px; line-height: 1.6; color: var(--text-3); }
+.kv-lockcard .input { width: 100%; height: 36px; }
+.kv-lockcard .btn { height: 36px; }
+.kv-lockcard .btn:disabled { opacity: 0.6; }
+.kv-lockcard .kv-warn { margin: 2px 0 0; color: var(--warning); font-size: 12px; }
+.kv-link { align-self: center; padding: 4px; font-size: 12px; color: var(--text-3); cursor: pointer; }
+.kv-link:hover { color: var(--accent-text); }
+
+/* 列表 */
+.kv-empty { padding: 48px 28px; text-align: center; color: var(--text-3); }
+.kv-empty b { font-size: 14px; font-weight: 600; color: var(--text-2); }
+.kv-empty p { margin: 6px 0 0; font-size: 12.5px; line-height: 1.7; }
+.kv-row { padding: 0; margin-bottom: 6px; }
+.kv-head { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 12px; cursor: pointer; border-radius: 16px; transition: background 0.15s; }
+.kv-head:hover { background: var(--hover); }
+.kv-ava { flex: none; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 9px; background: color-mix(in srgb, var(--c) 16%, transparent); color: var(--c); font-style: normal; font-size: 14px; font-weight: 600; }
+.kv-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.kv-name b, .kv-name small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.kv-name b { font-size: 13.5px; font-weight: 600; }
+.kv-name small { font-size: 11.5px; color: var(--text-3); }
+.kv-quick { flex: none; }
+.kv-code { flex: none; font-size: 21px; font-weight: 600; letter-spacing: 0.01em; font-variant-numeric: tabular-nums; }
+.kv-row.soon .kv-code { color: var(--danger); }
+.kv-ring { --p: 1; --rc: var(--accent-color); flex: none; position: relative; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: conic-gradient(var(--rc) calc(var(--p) * 360deg), var(--fill) 0); }
+.kv-ring::before { content: ''; position: absolute; inset: 2.5px; border-radius: 50%; background: var(--panel); }
+.kv-ring b { position: relative; font-size: 10px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.kv-row.soon .kv-ring { --rc: var(--danger); }
+.kv-more { flex: none; width: 24px; height: 24px; margin: 0 -4px; }
+
+/* 展开的详情 */
+.kv-detail { padding: 2px 8px 8px 14px; border-top: 1px solid var(--line); }
+.kv-f { display: flex; align-items: center; gap: 4px; min-height: 34px; font-size: 12.5px; }
+.kv-f label { flex: none; width: 62px; color: var(--text-3); font-size: 12px; }
+.kv-f span { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.5; padding: 4px 0; white-space: pre-wrap; }
+.kv-f .mono { font-family: var(--mono); font-size: 12px; }
+.kv-f a { cursor: pointer; color: var(--accent-text); }
+.kv-f .icon-btn { flex: none; width: 26px; height: 26px; }
+.kv-ops { display: flex; gap: 16px; padding: 6px 0 4px; font-size: 12px; }
+.kv-ops a { cursor: pointer; color: var(--text-2); }
+.kv-ops a:hover { color: var(--accent-text); }
+.kv-ops a.del:hover { color: var(--danger); }
+
+/* 添加 / 编辑 */
+.kv-form { margin-bottom: 12px; }
+.kv-form > b { font-size: 13.5px; font-weight: 600; }
+.kv-form textarea.input { height: auto; min-height: 56px; }
+.kv-form .input::placeholder { color: var(--text-4); }
+.kv-form [data-mono]:not(:placeholder-shown) { font-family: var(--mono); font-size: 12px; }
+.kv-pwrow { display: flex; gap: 6px; }
+.kv-pwrow .input { flex: 1; min-width: 0; height: 32px; font-size: 12.5px; }
+.kv-pwrow .btn { height: 32px; }
+.kv-scan { display: flex; gap: 6px; }
+.kv-scan .btn { flex: 1; height: 32px; }
+.kv-or { text-align: center; font-size: 11px; color: var(--text-4); }
+.kv-form summary { font-size: 12px; color: var(--text-3); cursor: pointer; }
+.kv-adv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+.kv-adv label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-3); }
+.kv-adv .input { width: 100%; min-width: 0; font-size: 12.5px; color: var(--text); }

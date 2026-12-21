@@ -13,6 +13,7 @@ READ_ONLY_TOOLS = {
     "mcp__desktop__list_processes", "mcp__desktop__cursor_position", "mcp__desktop__list_apps",
     "mcp__desktop__find_files", "mcp__desktop__claude_usage",
     "mcp__desktop__ask_bot",  # 语音助手把任务转交给主 Bot（主 Bot 做的每一步另有自己的检查）
+    "mcp__desktop__remember", "mcp__desktop__forget",  # 语音助手往记忆文件里记 / 删自己记的条目
     "mcp__phone__status", "mcp__phone__screenshot", "mcp__phone__inspect", "mcp__phone__list_apps",
     "mcp__server__status",
 }

@@ -78,6 +78,12 @@ class Voice:
         self.local = Local()
         self.listener = None
         self.agent = None
+        self.voiceprint = None      # 主人的声纹（voiceprint.VoicePrint），用到时才加载
+        self._enrolling = None      # 正在录声纹时，是录到的那几段声音
+        self._enroll_listener = None
+        self._enroll_done = None
+        self._unsure: dict | None = None   # 最近一句因为不像主人的声音没理会的话（主人点「是我说的」就照做，并学进声纹）
+        self.transcript = None      # 说过的话、做过的事（文字）；结束语音再开始也接得上，见 agent.Transcript
         self.tidy = None            # 把听到的话整理通顺的小模型（只管面板上怎么显示）
         self._said = 0              # 面板上第几条「主人说的话」
         self.speaker: tts.Speaker | None = None
@@ -103,8 +109,156 @@ class Voice:
         return {"active": self.active, "model": models.available(), "mb": models.TOTAL_MB,
                 "downloading": self._downloading, "reply": bool(self.cfg.voice_reply),
                 "ignore_pc": bool(self.cfg.voice_ignore_pc_audio), "sound": self.sound(),
+                "print": bool(self.cfg.voice_print), "enrolled": self._print().enrolled, "spk_mb": models.SPK_MB,
                 "sounds": [*((k, v, "女声" if k in tts.FEMALE else "男声") for k, v in tts.VOICES.items()),
                            ("system", "Windows 自带", "离线，比较机械")]}
+
+    # ------------------------------------------------------------ 声纹（任意线程调）
+    def _print(self):
+        if self.voiceprint is None:
+            from .voiceprint import VoicePrint
+            self.voiceprint = VoicePrint()
+        return self.voiceprint
+
+    def _judge(self):
+        """交给 Listener 的声纹比对；没开、没录、模型不在，就是 None（不比）。"""
+        vp = self._print()
+        return vp.score if self.cfg.voice_print and vp.enrolled and models.speaker_available() else None
+
+    def set_print(self, on: bool) -> bool:
+        """「只听我的声音」的开关。还没录声纹时打不开（界面会先让录）。"""
+        on = bool(on) and self._print().enrolled
+        self.cfg.save_keys(voice_print=str(on).lower())
+        self.cfg.voice_print = on
+        listener = self.listener
+        if listener:
+            listener.judge = self._judge()
+        return on
+
+    def enroll(self) -> None:
+        """录声纹：念十几秒话。正在语音的话先结束。进度通过 voice_print 事件推给面板。"""
+        self._call(self._enroll)
+
+    def cancel_enroll(self) -> None:
+        self._call(self._end_enroll)
+
+    def mine(self) -> None:
+        """面板上点了「是我说的」：刚才因为不像主人的声音没理会的那句话，其实是他说的。"""
+        self._call(self._mine)
+
+    async def _mine(self) -> None:
+        u, self._unsure = self._unsure, None
+        if not u:
+            return
+        try:   # 把这句的声音也学进声纹，门槛降到它能过：下次同样的嗓音、同样的麦克风就不拦了
+            learned = await asyncio.to_thread(self._print().adapt, u["samples"])
+        except Exception as e:
+            print("语音：学声纹没成功：", repr(e))
+            learned = None
+        print(f"语音：主人说这句是他说的（相似度 {u['score']:.2f}），"
+              + (f"已学进声纹，门槛现在 {self._threshold():.2f}" if learned is not None else "声音太短没学"))
+        self.emit({"type": "voice_unsure", "id": u["id"], "done": True, "learned": learned is not None})
+        if self.active and time.monotonic() - u["at"] < 120:   # 隔太久就只学不做：他早就换别的办法做了
+            self._cancel_hold()
+            self._buf = _join(self._buf, u["text"])
+            self._fire()
+
+    def _doubt(self, now: float, text: str, score: float, samples) -> None:
+        """这句话听着不像主人：不理会，但在面板上留一条，带「是我说的」按钮——拦错了他点一下就能救回来。
+        一分钟内接连好几句（旁边在放视频）只占一条，换成最新的那句，免得刷屏。"""
+        print(f"语音：不像主人的声音（相似度 {score:.2f}，门槛 {self._threshold():.2f}），没理会：{text}")
+        u = self._unsure
+        if u and now - u["at"] < 60:
+            uid, n = u["id"], u["n"] + 1
+        else:
+            self._said += 1
+            uid, n = self._said, 1
+        self._unsure = {"id": uid, "n": n, "at": now, "text": text, "score": score, "samples": samples}
+        self.emit({"type": "voice_unsure", "id": uid, "n": n, "text": text, "score": round(score, 2)})
+
+    async def _enroll(self) -> None:
+        from . import voiceprint
+        from .stt import Listener
+        if self._enrolling is not None:
+            return
+        if not models.available():
+            self.emit({"type": "voice_setup", "state": "need", "mb": models.TOTAL_MB})
+            self.emit({"type": "voice_print", "state": "error", "message": "先下载语音识别模型（上面这张卡片），再来录声纹。"})
+            return
+        if self.active:
+            await self._stop()
+        clips: list = []
+        self._enrolling = clips
+        try:
+            if not models.speaker_available():
+                last = -1
+
+                def progress(done: int, total: int) -> None:
+                    nonlocal last
+                    pct = int(done * 100 / total) if total else 0
+                    if pct != last:
+                        last = pct
+                        self.emit({"type": "voice_print", "state": "downloading", "pct": pct})
+                await asyncio.to_thread(models.ensure_speaker, progress)
+            if self._enrolling is not clips:   # 下载的时候点了取消
+                return
+            finished = asyncio.Event()
+            self._enroll_done = finished
+            heard = [0.0]
+
+            def on(kind: str, data: dict) -> None:   # 麦克风线程里调
+                if kind == "ready":
+                    self.loop.call_soon_threadsafe(self.emit, {"type": "voice_print", "state": "recording", "pct": 0})
+                elif kind == "level" and self.on_level:
+                    self.on_level(data["v"])
+                elif kind == "error":
+                    self.loop.call_soon_threadsafe(self.emit, {"type": "voice_print", "state": "error", "message": data["message"]})
+                    self.loop.call_soon_threadsafe(finished.set)
+                elif kind == "final" and data["text"].strip():
+                    clips.append(data["samples"])
+                    heard[0] += len(voiceprint.speech(data["samples"])) / voiceprint.RATE
+                    self.loop.call_soon_threadsafe(self.emit, {
+                        "type": "voice_print", "state": "recording", "text": data["text"],
+                        "pct": min(100, int(heard[0] * 100 / voiceprint.NEED))})
+                    if heard[0] >= voiceprint.NEED:
+                        self.loop.call_soon_threadsafe(finished.set)
+
+            listener = Listener(on, self.cfg.voice_language, self.cfg.voice_mic,
+                                cancel_echo=bool(self.cfg.voice_ignore_pc_audio))
+            self._enroll_listener = listener
+            listener.start()
+            try:
+                await asyncio.wait_for(finished.wait(), 90)
+            except asyncio.TimeoutError:
+                pass
+            await asyncio.to_thread(listener.stop)
+            if self._enrolling is not clips:   # 取消了
+                return
+            result = await asyncio.to_thread(self._print().enroll, list(clips))
+            if result["ok"]:
+                self.set_print(True)
+                threshold = float(self.cfg.voice_print_threshold or 0) or result["threshold"]
+                self.emit({"type": "voice_print", "state": "done", "self": round(result["self_score"], 2),
+                           "threshold": round(threshold, 2)})
+            else:
+                self.emit({"type": "voice_print", "state": "error", "message": result["message"]})
+        except Exception as e:
+            print("语音：录声纹出错：", repr(e))
+            self.emit({"type": "voice_print", "state": "error", "message": f"录声纹没成功：{e}"})
+        finally:
+            if self._enrolling is clips:
+                self._enrolling = None
+                self._enroll_listener = None
+
+    async def _end_enroll(self) -> None:
+        listener, self._enroll_listener = self._enroll_listener, None
+        if self._enrolling is not None:
+            self._enrolling = None
+            self.emit({"type": "voice_print", "state": "cancelled"})
+        if self._enroll_done is not None:   # 让正在等「录够了」的那边马上收尾
+            self._enroll_done.set()
+        if listener:
+            await asyncio.to_thread(listener.stop)
 
     def sound(self) -> str:
         """现在用哪个声音念：微软在线语音的名字，或者 "system"。"""
@@ -177,11 +331,15 @@ class Voice:
     async def _start(self) -> None:
         if self.active:
             return
+        if self._enrolling is not None:   # 正在录声纹：麦克风占着
+            return
         if not models.available():
             self.emit({"type": "voice_setup", "state": "need", "mb": models.TOTAL_MB})
             return
-        from .agent import VoiceAgent
+        from .agent import Transcript, VoiceAgent
         from .stt import Listener
+        if self.transcript is None:
+            self.transcript = Transcript()
         self.active = True
         self._buf, self._perm, self._expect_until = "", None, 0.0
         self._recent.clear()
@@ -191,10 +349,14 @@ class Voice:
         fresh = self.speaker is None
         if fresh and self.cfg.voice_reply:
             self._speaker().warm(WARM)
+        judge = self._judge()
+        if judge:   # 声纹模型第一次用要加载 0.4 秒：提前做掉，别让第一句话等
+            from . import voiceprint
+            threading.Thread(target=voiceprint._get, daemon=True, name="voice-print").start()
         self.listener = Listener(self._on_stt, self.cfg.voice_language, self.cfg.voice_mic,
-                                 cancel_echo=bool(self.cfg.voice_ignore_pc_audio))
+                                 cancel_echo=bool(self.cfg.voice_ignore_pc_audio), judge=judge)
         self.listener.start()               # 加载模型 + 开麦克风：第一次约 1 秒
-        self.agent = VoiceAgent(self.cfg, self._on_agent, self._ask, self.delegate)
+        self.agent = VoiceAgent(self.cfg, self._on_agent, self._ask, self.delegate, self.transcript)
         asyncio.ensure_future(self.agent.start())   # 连 Claude 约半秒，和上面同时进行
         if self.cfg.voice_tidy:
             await self._start_tidy()
@@ -320,6 +482,13 @@ class Voice:
             text = data["text"].strip()
             key = norm(text)
             junk = not key or (len(key) == 1 and key not in SINGLE_OK) or (key in JUNK and not self._perm)
+            score = data.get("voice")
+            # Bot 刚问了话、正等着回答（或者等他确认）：这时候开口的就是主人，不用比声纹
+            answering = bool(self._perm) or now < self._expect_until
+            if not junk and not answering and score is not None and score < self._threshold():
+                # 声纹：这句话听着明显不像主人（身边的人、视频里的人声）——不理会，面板上留一条
+                self._doubt(now, text, score, data.get("samples"))
+                junk = True
             if junk:
                 if self._buf:
                     self._arm_hold()
@@ -333,6 +502,9 @@ class Voice:
                 self._fire()               # 封闭的口令：不等了，马上做
             else:
                 self._arm_hold()
+
+    def _threshold(self) -> float:
+        return float(self.cfg.voice_print_threshold or 0) or self._print().threshold
 
     def _arm_hold(self) -> None:
         self._cancel_hold()
@@ -388,6 +560,8 @@ class Voice:
                     ok = False
                 if ok:
                     self._recent = [*self._recent[-5:], (now, text, it.label)]
+                    if self.transcript is not None:
+                        self.transcript.add(text, [it.label + "（本机直接做的）"])
                     self._log("local", it.label)
                     still_busy = bool(self.agent and self.agent.busy)   # 调音量、切歌不打断正在做的事
                     self._show(None if still_busy else "listening", label=it.label, reply="")

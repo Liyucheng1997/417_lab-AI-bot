@@ -49,6 +49,8 @@ class Config:
     api_credit: dict = field(default_factory=dict)
     gemini: dict = field(default_factory=dict)
     extra_mcp_servers: dict = field(default_factory=dict)
+    vault_lock_minutes: int = 10
+    vault_server: str = ""
     phone_audio: bool = True
     phone_screen_off: bool = False
     phone_on_top: bool = False
@@ -61,6 +63,9 @@ class Config:
     voice_language: str = "zh"
     voice_mic: str = ""
     voice_ignore_pc_audio: bool = True
+    voice_context_tokens: int = 500000
+    voice_print: bool = False
+    voice_print_threshold: float = 0
     voice_tidy: bool = True
     voice_tidy_model: str = "claude-haiku-5-5"
     voice_tts: str = "edge"
@@ -112,3 +117,53 @@ def read_memory() -> str:
     if not MEMORY_PATH.exists():
         MEMORY_PATH.write_text("# Bot 的长期记忆\n\n（这里记录主人的偏好、常用软件路径、常做的事等）\n", encoding="utf-8")
     return MEMORY_PATH.read_text(encoding="utf-8")
+
+
+# 语音助手自己记的东西都放在记忆文件的这一节里（主人和主 Bot 写的其他内容它不动）
+VOICE_NOTES = "## 语音助手记下的（和主人磨合出来的）"
+
+
+def _voice_notes() -> tuple[list[str], int, int]:
+    """记忆文件的所有行，以及「语音助手记下的」这一节的起止行号（没有这一节就在文件末尾新建）。"""
+    lines = read_memory().splitlines()
+    if VOICE_NOTES not in lines:
+        lines += ["", VOICE_NOTES]
+    start = lines.index(VOICE_NOTES) + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("#")), len(lines))
+    return lines, start, end
+
+
+def remember(note: str) -> str:
+    """往记忆文件里记一条。返回给模型看的一句话。"""
+    note = " ".join(str(note).split()).lstrip("-• ").strip()
+    if not note:
+        return "没有内容，没记。"
+    if len(note) > 300:
+        return "太长了（超过 300 字）。记忆只记要点，缩成一两句话再记。"
+    lines, start, end = _voice_notes()
+    if any(note in line for line in lines[start:end]):
+        return "这条已经记过了。"
+    while end > start and not lines[end - 1].strip():   # 贴着上一条写，不留空行
+        end -= 1
+    from datetime import date
+    lines.insert(end, f"- {note}（{date.today():%Y-%m-%d}）")
+    MEMORY_PATH.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return "记住了。"
+
+
+def forget(text: str) -> str:
+    """从「语音助手记下的」里删掉含有这几个字的那几条。"""
+    text = str(text).strip()
+    if len(text) < 2:
+        return "要删哪一条？给几个那条里有的字。"
+    lines, start, end = _voice_notes()
+    hits = [i for i in range(start, end) if lines[i].startswith("- ") and text in lines[i]]
+    if not hits:
+        return "记忆里没有含这几个字的条目（只能删语音助手自己记的那一节）。"
+    if len(hits) > 3:
+        return f"有 {len(hits)} 条都含这几个字，太多了。换几个更具体的字，一次删一条。"
+    removed = [lines[i][2:] for i in hits]
+    for i in reversed(hits):
+        del lines[i]
+    MEMORY_PATH.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return "删掉了：" + "；".join(removed)

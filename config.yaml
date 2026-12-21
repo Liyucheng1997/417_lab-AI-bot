@@ -26,6 +26,11 @@ search_extensions: []
 #   note_hotkey：直接开写的快捷键（留空 = 不用快捷键）
 note_hotkey: ctrl+alt+n
 
+# 密码库（标题栏的钥匙）：多少分钟没用就自动锁上，要重新输主密码；0 = 只在 Windows 锁屏和退出 Bot 时锁
+vault_lock_minutes: 10
+# 密码库每次改动后自动传到哪台服务器（在密码库「⋯ → 同步到服务器」里选，这里存的是服务器的编号；"" = 不传）
+vault_server: ""
+
 # Bot 的工作目录（留空 = 项目里的 workspace 文件夹，对话历史也按这个目录保存；
 # Bot 依然可以访问整台电脑的文件）
 cwd: ""
@@ -91,12 +96,21 @@ phone_keyboard: sdk
 #   voice_hotkey：开始 / 结束的快捷键（留空 = 不用快捷键）。连按两下 Esc 也能结束
 #   voice_model：语音用的模型。实测 Opus 5.5 在简单指令上和 Haiku 一样快（说完约 1 秒开始动手），而且聪明得多；
 #              想省订阅额度可以换成 claude-sonnet-5-5 / claude-haiku-5-5
+#   voice_context_tokens：语音助手的上下文攒到多少 token 就换一个新会话（把旧截图清掉，说过的话和做过的事以文字带过去，
+#              所以不会失忆）。每句话带一张截图约 2000 token，50 万大约是两百多句（模型上限是 100 万）。调大 = 更久才
+#              清旧截图和查到的细节，但每句话都要重读整个上下文，更费订阅额度（不会变慢）；0 = 不换，交给 Claude Code 自己压缩
 #   voice_effort：语音模型的思考深度 low / medium / high；越高越稳，但复杂指令会多想几秒
 #   voice_reply：做完用语音回一句；false = 只在灵动岛上显示文字
 #   voice_language：识别语言 zh / en / ja / ko / yue；auto = 自动判断（短句子容易判断错）
 #   voice_mic：麦克风名称里的几个字（留空 = 系统默认麦克风）
 #   voice_ignore_pc_audio：不听电脑自己放的声音。电脑外放视频、音乐、会议时，麦克风会把里面的人声也收进去当成指令；
 #              打开后会把扬声器正在播放的内容从麦克风里消掉，只认你说的话。标题栏的麦克风菜单里也能开关
+#   voice_print：只听我的声音（声纹）。先在标题栏麦克风菜单里「录声纹」（念十几秒话，第一次要下载 28 MB 的声纹模型）；
+#              打开后，2 秒以上的话听着明显不像你就不理会——身边别人说话、视频里的人声不会被当成指令。
+#              被拦下的话面板里会显示，拦错了点旁边的「是我说的」：照做，并把这句的声音学进声纹。
+#              短句（停、复制、听到了吗…）太短判断不了，一律放行。声纹存在 data\voice\voiceprint.npz，只在这台电脑上
+#   voice_print_threshold：相似度低于多少算「不像」。0 = 自动（录声纹时按你自己的声音定，一般 0.3～0.4，点「是我说的」会再降）；
+#              老是把你自己拦掉就调低（如 0.25），老是放进别人的声音就调高（如 0.45）
 #   voice_tidy：整理口语（默认开，只能在这里关）。识别出来的话常有口音错字、口头语、说到一半改口；另用一个小模型把它整理通顺，
 #              只用来替换面板上显示的那一句（鼠标停在上面能看到原话），不影响 Bot 怎么做，也不让它变慢。
 #              voice_tidy_model 是用哪个模型，默认 Haiku 5.5（约 1 秒一句）
@@ -108,11 +122,14 @@ phone_keyboard: sdk
 #   voice_idle_minutes：多少分钟没说话就自动结束（0 = 一直开着）
 voice_hotkey: ctrl+alt+v
 voice_model: claude-opus-5-5
+voice_context_tokens: 500000
 voice_effort: medium
 voice_reply: true
 voice_language: zh
 voice_mic: ""
 voice_ignore_pc_audio: true
+voice_print: false
+voice_print_threshold: 0
 voice_tidy: true
 voice_tidy_model: claude-haiku-5-5
 voice_tts: edge

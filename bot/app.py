@@ -400,8 +400,20 @@ class Api:
         return self._app.cfg.vault_lock_minutes
 
     def vault_items(self):
-        """所有条目，不含密码、密钥和备注。"""
-        return self._vault(self._app.vault.items)
+        """所有条目（不含密码、密钥和备注）和分类，都按主人排的顺序。"""
+        return self._vault(lambda: {"items": self._app.vault.items(), "cats": self._app.vault.cats()})
+
+    def vault_move(self, iid: str, cat: str, before: str):
+        return self._vault(lambda: self._app.vault.move(iid, cat, before))
+
+    def vault_cat_save(self, name: str, cid: str = ""):
+        return self._vault(lambda: self._app.vault.cat_save(name, cid))
+
+    def vault_cat_move(self, cid: str, before: str):
+        return self._vault(lambda: self._app.vault.cat_move(cid, before))
+
+    def vault_cat_delete(self, cid: str):
+        return self._vault(lambda: self._app.vault.cat_delete(cid))
 
     def vault_get(self, iid: str):
         """一条的全部内容（点「显示」「编辑」时）。"""

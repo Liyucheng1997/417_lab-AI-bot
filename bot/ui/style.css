@@ -735,6 +735,33 @@ main { flex: 1; overflow-y: auto; padding: 4px 14px 16px; scroll-behavior: smoot
 .kv-row.soon .kv-ring { --rc: var(--danger); }
 .kv-more { flex: none; width: 24px; height: 24px; margin: 0 -4px; }
 
+/* 分类 */
+#kv-list { position: relative; }     /* 拖动时按 offsetTop 算位置 */
+.kv-group + .kv-group { margin-top: 10px; }
+.kv-gh { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 8px; margin-bottom: 4px; border-radius: 9px; background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: blur(14px); font-size: 12px; color: var(--text); cursor: pointer; user-select: none; }  /* 有底色：后面有墨迹飘过也看得清 */
+.kv-gh:hover { background: var(--fill); }
+.kv-gh b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.kv-gh small { flex: 1; font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.kv-gh .icon-btn { flex: none; width: 24px; height: 24px; opacity: 0; }
+.kv-gh:hover .icon-btn, .kv-gh .icon-btn:focus-visible { opacity: 1; }
+.kv-gh .input { flex: 1; min-width: 0; height: 26px; margin-left: -4px; border-radius: 8px; font-size: 12.5px; }
+.kv-gh:has(.input) { height: 34px; background: none; cursor: default; }
+.kv-chev { color: var(--text-3); transition: transform 0.2s var(--ease-out); }
+.kv-group.shut .kv-chev { transform: rotate(-90deg); }
+.kv-group.shut .kv-row:not(.kv-hole) { display: none; }
+.kv-group[data-cat]:not(.shut):not([data-cat='']):not(:has(.kv-row))::after { content: '把条目拖到这里'; display: flex; align-items: center; justify-content: center; height: 38px; margin-bottom: 6px; border: 1px dashed var(--line-strong); border-radius: 14px; font-size: 12px; color: var(--text-3); }
+.kv-group[data-cat='']:not(:has(.kv-row)) { display: none; }
+.moving .kv-group[data-cat='']:not(:has(.kv-row)) { display: block; min-height: 40px; }
+.moving .kv-group:has(.kv-hole) > .kv-gh { color: var(--accent-text); }
+.kv-newcat { display: block; margin: 6px auto 0; padding: 5px 12px; border: 0; border-radius: 99px; background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: blur(14px); font-size: 12px; color: var(--text-2); }
+.kv-newcat:hover { background: var(--fill); color: var(--accent-text); }
+.kv-head { user-select: none; }
+.kv-hole { opacity: 0.35; }
+.moving, .moving *, .sorting, .sorting * { cursor: grabbing !important; }
+.kv-ghost { position: fixed; z-index: 2000; margin: 0; pointer-events: none; background: var(--panel); box-shadow: var(--shadow-lift); }
+.kv-incat { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-3); }
+.kv-incat .input { flex: 1; color: var(--text); }
+
 /* 展开的详情 */
 .kv-detail { padding: 2px 8px 8px 14px; border-top: 1px solid var(--line); }
 .kv-f { display: flex; align-items: center; gap: 4px; min-height: 34px; font-size: 12.5px; }

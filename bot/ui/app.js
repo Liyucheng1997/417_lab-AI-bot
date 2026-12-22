@@ -57,7 +57,7 @@
     const typingIn = (box) => { const a = document.activeElement; return !!a && box.contains(a) && 'value' in a && a.tagName !== 'SELECT' && !!a.value.trim(); };
     const h = !!pop || !!document.querySelector('.viewer') || typing(input) || typing(sInput) || typing($('#ph-text')) || typing($('#nt-text')) || typing($('#nt-title'))
       || (typeof P !== 'undefined' && P.open && (!!P.qr || typingIn($('#sv-main'))))
-      || (typeof K !== 'undefined' && K.open && (K.dialog || !!$('#kv-form').innerHTML || typingIn($('#kv-gate'))));  // 扫码配对、服务器页正在填东西时别收起
+      || (typeof K !== 'undefined' && K.open && (K.dialog || K.drag || K.naming !== null || !!$('#kv-form').innerHTML || typingIn($('#kv-gate'))));  // 扫码配对、服务器页正在填东西时别收起
     if (h !== held && api) { held = h; api.set_hold(h); }
   }
 
@@ -1929,7 +1929,7 @@
 
   // ---------------- 密码库（密码、两步验证码、API 密钥）：加密和剪贴板都在 bot/vault.py ----------------
   // 列表里没有密码本身；点「显示 / 编辑」才向 Python 要那一条，复制由 Python 直接写剪贴板
-  var K = { open: false, st: null, tab: 'login', items: [], codes: {}, sel: null, full: null, show: {}, form: null, q: '', timer: 0, dialog: false, touched: 0, fetching: false };
+  var K = { open: false, st: null, tab: 'login', items: [], cats: [], shut: {}, naming: null, drag: null, codes: {}, sel: null, full: null, show: {}, form: null, q: '', timer: 0, dialog: false, touched: 0, fetching: false };
   const KV = {
     login: { name: '密码', empty: '还没有密码', tip: '点「添加」存一个，或者从右上角「⋯」导入浏览器、1Password 导出的 CSV。' },
     totp: { name: '验证码', empty: '还没有两步验证码', tip: '网站开启两步验证时会显示一个二维码：点「添加」→「扫屏幕上的二维码」就能收进来。' },
@@ -1950,7 +1950,7 @@
     return undefined;
   }
   function kvTouch() { if (K.open && K.st && K.st.unlocked && Date.now() - K.touched > 15000) { K.touched = Date.now(); api.vault_touch(); } }
-  function kvForget() { K.items = []; K.codes = {}; K.sel = null; K.full = null; K.show = {}; K.form = null; }
+  function kvForget() { kvDrop(false); K.items = []; K.cats = []; K.naming = null; K.codes = {}; K.sel = null; K.full = null; K.show = {}; K.form = null; }
   function kvLocked() {
     kvForget(); clearTimeout(K.timer);
     $('#kv-form').innerHTML = ''; $('#kv-list').innerHTML = '';
@@ -1960,9 +1960,9 @@
   }
 
   async function kvLoad() {
-    const items = kvOk(await api.vault_items());
-    if (!items || !K.open) return;
-    K.items = items;
+    const got = kvOk(await api.vault_items());
+    if (!got || !K.open) return;
+    const items = K.items = got.items; K.cats = got.cats;
     if (K.sel && !items.some((i) => i.id === K.sel)) { K.sel = null; K.full = null; }
     await kvCodes();
     kvList();
@@ -2102,23 +2102,149 @@
     return [i.env !== i.title ? i.env : '', i.tail ? `••••${i.tail}` : ''].filter(Boolean).join(' · ');
   }
   function kvList() {
+    kvDrop(false);
     const box = $('#kv-list'), all = K.items.filter((i) => i.kind === K.tab), rows = all.filter(kvMatch), t = KV[K.tab];
+    const fresh = K.naming === '' ? `<div class="kv-group"><div class="kv-gh">${kvNameInput('')}</div></div>` : '';   // 正在新建的分类
     if (!rows.length) {
-      box.innerHTML = K.form ? '' : `<div class="kv-empty"><b>${all.length ? '没找到' : t.empty}</b>${all.length ? '' : `<p>${t.tip}</p>`}</div>`;
-      return;
+      box.innerHTML = fresh + (K.form ? '' : `<div class="kv-empty"><b>${all.length ? '没找到' : t.empty}</b>${all.length ? '' : `<p>${t.tip}</p>`}</div>`);
+      kvNaming(); return;
     }
-    box.innerHTML = rows.map((i) => {
+    // 按分类分组，没分类的排在最后；一个分类都没建时就是一个不带标题的列表。搜索时只列出有结果的分类
+    const known = new Set(K.cats.map((c) => c.id)), group = (c) => {
+      const mine = rows.filter((i) => (known.has(i.cat) ? i.cat : '') === c.id), shut = K.shut[c.id] && !K.q;
+      if (K.q && !mine.length) return '';
+      const head = K.naming && K.naming === c.id ? kvNameInput(c.name) : `${CHEV}<b>${esc(c.name)}</b><small>${mine.length || ''}</small>${c.id ? '<button class="icon-btn" data-gmenu title="改名、删除">⋯</button>' : ''}`;
+      return `<div class="kv-group${shut ? ' shut' : ''}" data-cat="${c.id}">${known.size ? `<div class="kv-gh"${c.id ? ' title="点一下收起或展开，按住可以拖动"' : ''}>${head}</div>` : ''}${mine.map(kvRow).join('')}</div>`;
+    };
+    box.innerHTML = K.cats.map(group).join('') + fresh + group({ id: '', name: '未分类' })
+      + (K.q || fresh ? '' : '<button class="kv-newcat" data-newcat>＋ 新建分类</button>');
+    kvNaming(); kvTick();
+  }
+  function kvRow(i) {
       const sub = kvSub(i), otp = i.kind === 'totp';
       const act = otp
         ? `<span class="kv-code" data-id="${i.id}">${kvFmt(K.codes[i.id])}</span><span class="kv-ring" data-p="${i.period}" data-slot="${Math.floor(Date.now() / 1000 / i.period)}"><b></b></span><button class="icon-btn kv-more" data-more title="详情">⋯</button>`
         : i.has_secret ? `<button class="btn btn-sm kv-quick" data-copy="${i.kind === 'login' ? 'password' : 'key'}">复制${i.kind === 'login' ? '密码' : '密钥'}</button>` : '';
       return `<div class="ph-card kv-row${K.sel === i.id ? ' open' : ''}" data-id="${i.id}">
-        <div class="kv-head"${otp ? ' title="点一下复制验证码"' : ''}><i class="kv-ava" style="--c:${kvColor(i.title)}">${esc([...i.title][0].toUpperCase())}</i>
+        <div class="kv-head" title="${otp ? '点一下复制验证码' : '点一下看详情'}，按住可以拖动"><i class="kv-ava" style="--c:${kvColor(i.title)}">${esc([...i.title][0].toUpperCase())}</i>
           <div class="kv-name"><b>${esc(i.title)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${act}</div>
         ${K.sel === i.id ? kvDetail(i) : ''}</div>`;
-    }).join('');
-    kvTick();
   }
+
+  // ---- 分类：新建、改名、删除（K.naming：null = 没在起名字，'' = 新建，其余 = 正在改名的分类编号）
+  const CHEV = '<svg class="ico kv-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+  const kvNameInput = (name) => `<input class="input" id="kv-cat" value="${esc(name)}" placeholder="分类名，如 工作" maxlength="20" spellcheck="false" autocomplete="off">`;
+  function kvNameCat(id) { K.naming = id; if (K.q) { K.q = ''; $('#kv-q').value = ''; } kvList(); }
+  function kvNaming() {
+    const box = $('#kv-cat'); syncHold();
+    if (!box) return;
+    const id = K.naming, was = box.value;
+    let done = false;
+    const end = async (save) => {
+      if (done) return;
+      const name = box.value.trim();
+      if (!save || !name || name === was) { done = true; K.naming = null; kvList(); return; }
+      done = true;
+      const r = await api.vault_cat_save(name, id);
+      if (!r.ok && !r.locked) { toast(r.error, 'error'); done = false; if (box.isConnected) { box.focus(); box.select(); } return; }
+      if (kvOk(r) === undefined) return;
+      K.naming = null; await kvLoad();
+    };
+    box.onkeydown = (e) => {
+      if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+      e.preventDefault(); e.stopPropagation(); end(e.key === 'Enter');
+    };
+    box.onblur = () => { if (box.isConnected && document.hasFocus()) end(true); };   // 点了别处也算写好了；切到别的窗口不算
+    box.scrollIntoView({ block: 'nearest' }); box.focus(); box.select();
+  }
+  function kvCatMenu(btn, c) {
+    const n = K.items.filter((i) => i.cat === c.id).length;
+    popup(btn, [{ label: '改名', run: () => kvNameCat(c.id) },
+      { html: `<span class="menu-label" style="color:var(--danger)">删除分类</span>${n ? `<small>${n} 条会变成未分类</small>` : ''}`, run: async () => {
+        if (kvOk(await api.vault_cat_delete(c.id)) !== undefined) { toast('分类已删除'); kvLoad(); }
+      } }]);
+  }
+
+  // ---- 拖动：条目可以换位置、换分类，分类标题也能拖。真的那一行跟着换位置（变淡），手上拿着的是它的影子
+  function kvGrab(e) {
+    if (e.button || e.pointerType === 'touch' || K.q || K.naming !== null || e.target.closest('button, a, input')) return;   // 触屏上滑动是滚动；搜索时看不到全部，没法排
+    const head = e.target.closest('.kv-head'), gh = e.target.closest('.kv-gh'), el = head ? head.parentElement : gh && gh.parentElement;
+    if (!el || (gh && !el.dataset.cat)) return;    // 「未分类」永远在最后
+    K.drag = { el, head: head || gh, row: !!head, id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, ghost: null };
+  }
+  function kvDragMove(e) {
+    const d = K.drag; if (!d || e.pointerId !== d.id) return;
+    d.x = e.clientX; d.y = e.clientY;
+    if (!d.ghost) {
+      if (Math.hypot(d.x - d.x0, d.y - d.y0) < 5) return;    // 手抖一下还算点击
+      const box = $('#kv-list');
+      if (K.sel) {      // 展开着的先收起，不然拖着一大块
+        K.sel = null; K.full = null; K.show = {};
+        box.querySelectorAll('.kv-detail').forEach((x) => x.remove()); box.querySelectorAll('.kv-row.open').forEach((x) => x.classList.remove('open'));
+      }
+      const src = d.row ? d.el : d.head, r = src.getBoundingClientRect();
+      d.ghost = src.cloneNode(true); d.ghost.classList.add('kv-ghost');
+      Object.assign(d.ghost.style, { width: `${r.width}px`, left: `${r.left}px`, top: `${r.top}px` });
+      document.body.appendChild(d.ghost);
+      d.el.classList.add('kv-hole'); box.classList.add(d.row ? 'moving' : 'sorting');
+      try { box.setPointerCapture(d.id); } catch (err) { /* 指针已经松开 */ }
+      closePop(); syncHold();
+      const roll = () => {      // 拖到上下边缘时列表自己滚
+        if (K.drag !== d) return;
+        const s = $('#kv-scroll'), b = s.getBoundingClientRect(), up = b.top + 40 - d.y, down = d.y - b.bottom + 40, by = up > 0 ? -Math.min(14, up / 3) : down > 0 ? Math.min(14, down / 3) : 0;
+        if (by) { const was = s.scrollTop; s.scrollTop += by; if (s.scrollTop !== was) kvPlace(d); }
+        requestAnimationFrame(roll);
+      };
+      requestAnimationFrame(roll);
+    }
+    e.preventDefault();
+    d.ghost.style.transform = `translate(${d.x - d.x0}px, ${d.y - d.y0}px) scale(1.02)`;
+    kvPlace(d);
+  }
+  // 指针在哪，就把那一行挪到哪。用 offsetTop（不受让位动画影响），不然会来回跳
+  function kvPlace(d) {
+    const box = $('#kv-list'), y = d.y - box.getBoundingClientRect().top, mid = (x) => x.offsetTop + x.offsetHeight / 2;
+    const groups = [...box.querySelectorAll('.kv-group')];
+    let into = box, next;
+    if (d.row) {
+      into = groups.filter((g) => g.offsetTop <= y).pop() || groups[0];
+      next = into.classList.contains('shut') ? null : [...into.querySelectorAll('.kv-row')].find((x) => x !== d.el && mid(x) > y) || null;
+    } else next = groups.find((g) => g !== d.el && (!g.dataset.cat || mid(g) > y));
+    if (d.el.parentElement === into && d.el.nextElementSibling === next) return;
+    const all = [...box.querySelectorAll('.kv-row, .kv-gh, .kv-newcat')].filter((x) => x.offsetHeight), was = all.map((x) => x.offsetTop);
+    into.insertBefore(d.el, next);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    all.forEach((x, n) => { const by = was[n] - x.offsetTop; if (by && x.offsetHeight) x.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: 180, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }); });
+  }
+  // 松手：keep = 就放这里；否则（Esc、锁上了）放回原处
+  function kvDrop(keep) {
+    const d = K.drag; if (!d) return;
+    K.drag = null;
+    if (!d.ghost) return;
+    d.ghost.remove(); syncHold();
+    const box = $('#kv-list'); box.classList.remove('moving', 'sorting');
+    box.dataset.dragged = 1; setTimeout(() => { delete box.dataset.dragged; }, 0);     // 松手时浏览器还会补一个点击，不算
+    if (!keep) return;
+    const next = d.el.nextElementSibling, put = (list, x, before) => { const rest = list.filter((y) => y !== x), at = rest.findIndex((y) => y.id === before); rest.splice(at < 0 ? rest.length : at, 0, x); return rest; };
+    let job;
+    if (d.row) {
+      const i = K.items.find((x) => x.id === d.el.dataset.id), cat = d.el.parentElement.dataset.cat, before = next && next.dataset.id || '';
+      const order = () => K.items.filter((x) => x.kind === K.tab && (x.cat || '') === cat).map((x) => x.id).join(), was = order(), from = i.cat || '';
+      i.cat = cat; K.items = put(K.items, i, before);
+      if (from !== cat || was !== order()) job = api.vault_move(i.id, cat, before);
+      const sel = $('#kv-form [name=cat]'); if (sel && K.form && K.form.id === i.id) sel.value = cat;     // 正开着编辑框的话，别让它存回旧分类
+    } else {
+      const c = K.cats.find((x) => x.id === d.el.dataset.cat), before = next && next.dataset.cat || '', was = K.cats.map((x) => x.id).join();
+      K.cats = put(K.cats, c, before);
+      if (was !== K.cats.map((x) => x.id).join()) job = api.vault_cat_move(c.id, before);
+    }
+    kvList();
+    if (job) job.then((r) => { if (!r.ok) { kvOk(r); if (!r.locked) kvLoad(); } });
+  }
+  $('#kv-list').addEventListener('pointerdown', kvGrab);
+  document.addEventListener('pointermove', kvDragMove);
+  document.addEventListener('pointerup', (e) => { if (K.drag && e.pointerId === K.drag.id) kvDrop(true); });
+  document.addEventListener('pointercancel', () => { if (K.drag) { const on = K.drag.ghost; kvDrop(false); if (on) kvList(); } });
   function kvDetail(i) {
     const keys = { login: ['username', 'password', 'url', 'note'], totp: ['account', 'secret'], api: ['key', 'env', 'url', 'note'] }[i.kind];
     const line = (k) => {
@@ -2146,6 +2272,15 @@
       } }]);
   }
   $('#kv-list').addEventListener('click', async (e) => {
+    if ($('#kv-list').dataset.dragged) return;
+    if (e.target.closest('[data-newcat]')) { kvNameCat(''); return; }
+    const gh = e.target.closest('.kv-gh');
+    if (gh) {
+      const cat = gh.parentElement.dataset.cat, c = K.cats.find((x) => x.id === cat), btn = e.target.closest('[data-gmenu]');
+      if (btn) kvCatMenu(btn, c);
+      else if (cat !== undefined && !e.target.closest('input') && !K.q) { K.shut[cat] = !K.shut[cat]; kvTouch(); kvList(); }
+      return;
+    }
     const row = e.target.closest('.kv-row'); if (!row) return;
     const id = row.dataset.id, i = K.items.find((x) => x.id === id), hit = (s) => e.target.closest(s);
     if (!i) return;
@@ -2178,6 +2313,7 @@
     const inp = (k, ph, extra = '') => `<input class="input" name="${k}" value="${v(k)}" placeholder="${ph}" spellcheck="false" autocomplete="off" ${extra}>`;
     const opts = (list, cur) => list.map((n) => `<option${n === cur ? ' selected' : ''}>${n}</option>`).join('');
     const note = `<textarea class="input" name="note" rows="2" placeholder="备注（也会加密），比如恢复码">\n${v('note')}</textarea>`;
+    const cats = K.cats.length ? `<label class="kv-incat">分类<select class="input" name="cat"><option value="">未分类</option>${K.cats.map((c) => `<option value="${c.id}"${c.id === f.cat ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : '';
     const odd = f.id && (f.digits !== 6 || f.period !== 30 || f.algo !== 'SHA1');
     const body = {
       login: () => `${inp('title', '名字，如 GitHub')}${inp('url', '网址，如 github.com')}${inp('username', '用户名 / 邮箱')}
@@ -2190,7 +2326,7 @@
           <label>算法<select class="input" name="algo">${opts(['SHA1', 'SHA256', 'SHA512'], f.algo || 'SHA1')}</select></label></div></details>`,
       api: () => `${inp('title', '名字，如 OpenAI 个人号')}${inp('key', 'API 密钥', 'data-mono')}${inp('env', '环境变量名（可不填），如 OPENAI_API_KEY')}${inp('url', '接口地址（可不填）')}${note}`,
     }[f.kind]();
-    box.innerHTML = `<form class="ph-card sv-form kv-form" autocomplete="off"><b>${f.id ? '编辑' : '添加'}${kvName(f.kind)}</b>${body}<div class="sv-f-err"></div>
+    box.innerHTML = `<form class="ph-card sv-form kv-form" autocomplete="off"><b>${f.id ? '编辑' : '添加'}${kvName(f.kind)}</b>${body}${cats}<div class="sv-f-err"></div>
       <div class="sv-form-actions"><button class="btn btn-primary btn-sm">保存</button><button type="button" class="btn btn-sm" data-cancel>取消</button></div></form>`;
     const form = box.querySelector('form'), field = (n) => form.elements.namedItem(n);
     form.onsubmit = async (e) => {
@@ -2249,6 +2385,7 @@
     return { label: '同步到服务器', hint: y.name || '没开', sub };
   }
   $('#kv-menu').onclick = (e) => popup(e.currentTarget, [
+    { label: '新建分类…', hint: '三个标签页共用', run: () => kvNameCat('') },
     kvSyncMenu(),
     { label: '从文件导入…', hint: '密码 CSV、验证器、.env', run: () => kvImport('file') },
     { label: '扫屏幕上的二维码', run: () => kvImport('screen') },
@@ -2263,7 +2400,7 @@
   $('#kv-add').onclick = () => (K.form && !K.form.id ? kvEdit(null) : kvEdit({ kind: K.tab }));
   $('#kv-tabs').onclick = (e) => {
     const b = e.target.closest('button'); if (!b || b.dataset.k === K.tab) return;
-    K.tab = b.dataset.k; K.q = ''; $('#kv-q').value = ''; K.form = null; K.sel = null; K.full = null; K.show = {};
+    K.tab = b.dataset.k; K.naming = null; K.q = ''; $('#kv-q').value = ''; K.form = null; K.sel = null; K.full = null; K.show = {};
     kvTouch(); kvRender(); syncHold();
   };
   $('#kv-q').addEventListener('input', () => { K.q = $('#kv-q').value.trim(); kvList(); });
@@ -2289,7 +2426,7 @@
   $('#vault').addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.isComposing) return;
     e.preventDefault(); e.stopPropagation();
-    if (pop) closePop(); else if ($('#kv-form').innerHTML) kvEdit(null); else closeVault();
+    if (K.drag) { kvDrop(false); kvList(); } else if (pop) closePop(); else if ($('#kv-form').innerHTML) kvEdit(null); else closeVault();
   });
   $('#vault').addEventListener('input', () => { kvTouch(); syncHold(); });
   $('#vault').addEventListener('focusin', syncHold);

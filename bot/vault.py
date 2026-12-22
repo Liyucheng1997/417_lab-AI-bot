@@ -46,6 +46,7 @@ FIELDS = {
     "totp": ("title", "account", "secret", "digits", "period", "algo"),
     "api": ("title", "key", "env", "url", "note"),
 }
+MAX_CAT = 20              # 分类名最多几个字
 SECRET = {"password", "secret", "key", "note"}
 MAIN_SECRET = {"login": "password", "totp": "secret", "api": "key"}
 
@@ -383,7 +384,8 @@ class Vault:
         self._emit, self._minutes = emit, minutes
         self._lock = threading.RLock()
         self._key: bytes | None = None      # 库钥匙，只在解锁期间有
-        self._items: list[dict] = []
+        self._items: list[dict] = []        # 顺序就是主人在界面上排的顺序
+        self._cats: list[dict] = []         # 主人自己建的分类 {id, name}，三个标签页共用；条目的 cat 指向它，没有就是未分类
         self._head: dict = {}               # 文件里的 kdf 和 key 两段
         self._used = 0.0
         self._clip = 0                      # 我们写进剪贴板那一次的序号
@@ -417,7 +419,7 @@ class Vault:
                 raise VaultError("已经有密码库了")
             self._check_new(password)
             self._new_head(password)
-            self._items = []
+            self._items, self._cats = [], []
             try:
                 self._write([])
             except Exception:
@@ -425,7 +427,7 @@ class Vault:
                 raise
             self._unlocked()
 
-    def _decrypt(self, doc: dict, password: str) -> tuple[bytes, list[dict]]:
+    def _decrypt(self, doc: dict, password: str) -> tuple[bytes, dict]:
         from cryptography.exceptions import InvalidTag
         try:
             key = _open(_derive(password, doc["kdf"]), doc["key"], _key_aad(doc["kdf"]))
@@ -434,14 +436,18 @@ class Vault:
         except (KeyError, ValueError, TypeError):
             raise VaultError("密码库文件坏了，可以从备份恢复") from None
         try:
-            return key, json.loads(_open(key, doc["body"], BODY_AAD))["items"]
+            body = json.loads(_open(key, doc["body"], BODY_AAD))
+            if "cats" not in body:      # 1.17.2 及以前没有分类、也不能排序，一直按名字显示：照那个顺序接着排
+                body = {"items": sorted(body["items"], key=lambda i: i["title"].lower()), "cats": []}
+            return key, body
         except (InvalidTag, KeyError, ValueError, TypeError):
             raise VaultError("密码库文件坏了，可以从备份恢复") from None
 
     def unlock(self, password: str) -> None:
         with self._lock:
             doc = _read_file(self.path)
-            self._key, self._items = self._decrypt(doc, password)
+            self._key, body = self._decrypt(doc, password)
+            self._items, self._cats = body["items"], body["cats"]
             self._head = {"kdf": doc["kdf"], "key": doc["key"]}
             self._unlocked()
 
@@ -464,7 +470,7 @@ class Vault:
         with self._lock:
             if self._key is None:
                 return
-            self._key, self._items, self._head = None, [], {}
+            self._key, self._items, self._cats, self._head = None, [], [], {}
         self._emit({"type": "vault", "state": "locked"})
 
     def change_password(self, old: str, new: str) -> None:
@@ -484,8 +490,9 @@ class Vault:
             self._unlocked()
 
     # ---------------- 文件
-    def _write(self, items: list[dict], backup: bool = True, old_salt: str | None = None) -> None:
-        doc = {"v": 1, **self._head, "body": _seal(self._key, json.dumps({"items": items}, ensure_ascii=False).encode(), BODY_AAD)}
+    def _write(self, items: list[dict], cats: list[dict] | None = None, backup: bool = True, old_salt: str | None = None) -> None:
+        body = json.dumps({"items": items, "cats": self._cats if cats is None else cats}, ensure_ascii=False).encode()
+        doc = {"v": 1, **self._head, "body": _seal(self._key, body, BODY_AAD)}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if backup and self.path.exists():
             self._backup()
@@ -512,9 +519,11 @@ class Vault:
         for old in sorted(self.backups.glob("vault-*.json"))[:-KEEP_BACKUPS]:
             old.unlink(missing_ok=True)
 
-    def _commit(self, items: list[dict]) -> None:
-        self._write(items)       # 写成功了才换内存里的
+    def _commit(self, items: list[dict], cats: list[dict] | None = None) -> None:
+        self._write(items, cats)       # 写成功了才换内存里的
         self._items = items
+        if cats is not None:
+            self._cats = cats
         self.touch()
 
     def export_to(self, dst: str) -> None:
@@ -561,7 +570,12 @@ class Vault:
     def items(self) -> list[dict]:
         with self._lock:
             self._need()
-            return sorted((self._public(i) for i in self._items), key=lambda i: i["title"].lower())
+            return [self._public(i) for i in self._items]
+
+    def cats(self) -> list[dict]:
+        with self._lock:
+            self._need()
+            return copy.deepcopy(self._cats)
 
     def get(self, iid: str) -> dict:
         with self._lock:
@@ -608,10 +622,17 @@ class Vault:
             self._need()
             it = self._clean(form)
             now = int(time.time())
-            if form.get("id"):
-                old = self._find(form["id"])
+            old = self._find(form["id"]) if form.get("id") else {}
+            was = old.get("cat", "")
+            cat = self._known_cat(form.get("cat", was))
+            if cat:
+                it["cat"] = cat
+            if old:
                 it.update(id=old["id"], created=old["created"], updated=now)
-                self._commit([it if x is old else x for x in self._items])
+                if cat == was:
+                    self._commit([it if x is old else x for x in self._items])
+                else:      # 换了分类：排到新分类的最后
+                    self._commit([x for x in self._items if x is not old] + [it])
             else:
                 it.update(id=uuid.uuid4().hex, created=now, updated=now)
                 self._commit(self._items + [it])
@@ -621,6 +642,57 @@ class Vault:
         with self._lock:
             it = self._find(iid)
             self._commit([x for x in self._items if x is not it])
+
+    # ---------------- 分类和排序
+    def _known_cat(self, cid) -> str:
+        cid = str(cid or "")
+        if cid and not any(c["id"] == cid for c in self._cats):
+            raise VaultError("这个分类已经不在了")
+        return cid
+
+    @staticmethod
+    def _placed(rows: list[dict], row: dict, before: str) -> list[dict]:
+        """把 row 放到编号是 before 的那个前面；before 是空的（或已经不在了）就放最后。"""
+        rows = [x for x in rows if x["id"] != row["id"]]
+        at = next((n for n, x in enumerate(rows) if x["id"] == before), len(rows))
+        return rows[:at] + [row] + rows[at:]
+
+    def move(self, iid: str, cat: str = "", before: str = "") -> None:
+        """拖动条目：放进分类 cat（空 = 未分类），排在 before 前面（空 = 这个分类的最后）。"""
+        with self._lock:
+            it = {k: v for k, v in self._find(iid).items() if k != "cat"}
+            cat = self._known_cat(cat)
+            self._commit(self._placed(self._items, {**it, "cat": cat} if cat else it, before))
+
+    def cat_save(self, name: str, cid: str = "") -> str:
+        """新建分类；给了 cid 就是改名。"""
+        with self._lock:
+            self._need()
+            name, cid = " ".join(str(name or "").split()), self._known_cat(cid)
+            if not name:
+                raise VaultError("给分类起个名字")
+            if len(name) > MAX_CAT:
+                raise VaultError(f"分类名最多 {MAX_CAT} 个字")
+            if name == "未分类" or any(c["name"].lower() == name.lower() and c["id"] != cid for c in self._cats):
+                raise VaultError(f"已经有「{name}」了")
+            new = {"id": cid or uuid.uuid4().hex, "name": name}
+            self._commit(self._items, [new if c["id"] == cid else c for c in self._cats] if cid else self._cats + [new])
+            return new["id"]
+
+    def cat_move(self, cid: str, before: str = "") -> None:
+        with self._lock:
+            self._need()
+            self._known_cat(cid)
+            cat = next((c for c in self._cats if c["id"] == cid), None)
+            if cat:
+                self._commit(self._items, self._placed(self._cats, cat, before))
+
+    def cat_delete(self, cid: str) -> None:
+        """只删分类，里面的条目变成未分类。"""
+        with self._lock:
+            self._need()
+            self._commit([{k: v for k, v in i.items() if k != "cat"} if i.get("cat") == cid else i for i in self._items],
+                         [c for c in self._cats if c["id"] != cid])
 
     @staticmethod
     def _same(it: dict) -> tuple:
@@ -645,7 +717,7 @@ class Vault:
                 seen.add(self._same(it))
                 new.append({**it, "id": uuid.uuid4().hex, "created": now, "updated": now})
             if new:
-                self._commit(self._items + new)
+                self._commit(self._items + sorted(new, key=lambda i: i["title"].lower()))
             kinds = {k: sum(i["kind"] == k for i in new) for k in FIELDS}
             return {"added": len(new), "kinds": kinds, "dup": dup, "bad": bad}
 

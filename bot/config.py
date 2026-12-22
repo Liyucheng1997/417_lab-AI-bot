@@ -17,9 +17,11 @@ DATA_DIR = ROOT / "data"
 MEMORY_PATH = DATA_DIR / "memory.md"
 
 MODELS = {
+    "claude-opus-5-6": "Opus 5.6",
+    "claude-sonnet-5-6": "Sonnet 5.6",
+    "claude-haiku-5-5": "Haiku 5.5",
     "claude-opus-5-5": "Opus 5.5",
     "claude-sonnet-5-5": "Sonnet 5.5",
-    "claude-haiku-5-5": "Haiku 5.5",
 }
 POLICIES = {"smart": "高危需确认", "full": "完全放权", "strict": "每步确认"}
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
@@ -27,8 +29,8 @@ EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 @dataclass
 class Config:
-    model: str = "claude-opus-5-5"
-    effort: str = "high"
+    model: str = "claude-opus-5-6"
+    effort: str = "medium"
     permission_policy: str = "smart"
     hotkey: str = "ctrl+alt+b"
     search_hotkey: str = "ctrl+alt+f"
@@ -57,7 +59,7 @@ class Config:
     phone_max_size: int = 0
     phone_keyboard: str = "sdk"
     voice_hotkey: str = "ctrl+alt+v"
-    voice_model: str = "claude-opus-5-5"
+    voice_model: str = "claude-opus-5-6"
     voice_effort: str = "medium"
     voice_reply: bool = True
     voice_language: str = "zh"
@@ -89,7 +91,7 @@ class Config:
         if cfg.permission_policy not in POLICIES:
             cfg.permission_policy = "smart"
         if cfg.effort not in EFFORTS:
-            cfg.effort = "high"
+            cfg.effort = "medium"
         if cfg.voice_effort not in EFFORTS:
             cfg.voice_effort = "medium"
         return cfg

@@ -681,7 +681,7 @@
     const top = Math.max(...v.models.map((m) => m.cost), 0.01);
     const rows = v.models.map((m) => {
       const detail = `输入 ${fmtTokens(m.input)} · 输出 ${fmtTokens(m.output)} · 缓存写入 ${fmtTokens(m.cache_write)} · 缓存读取 ${fmtTokens(m.cache_read)} · ${m.msgs} 次调用`;
-      return `<div class="meter model" title="${esc(detail)}"><div class="meter-top"><span>${esc(m.name)}</span><b>${m.priced ? fmtUsd(m.cost) : '价格未知'}</b></div>
+      return `<div class="meter model" title="${esc(detail)}"><div class="meter-top"><span>${esc(m.name)}</span><b>${m.priced ? (m.estimated ? '估价 ' : '') + fmtUsd(m.cost) : '价格未知'}</b></div>
         <div class="meter-bar"><i style="width:${Math.max(1.5, (m.cost / top) * 100)}%"></i></div>
         <small>${fmtTokens(m.tokens)} token · 输出 ${fmtTokens(m.output)} · 缓存读取 ${fmtTokens(m.cache_read)}</small></div>`;
     }).join('');

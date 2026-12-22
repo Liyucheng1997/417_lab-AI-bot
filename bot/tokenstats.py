@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 import os
 import pickle
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 from .config import DATA_DIR
@@ -21,29 +23,25 @@ CACHE_PATH = DATA_DIR / "token_stats.pkl"
 CACHE_VERSION = 1
 KEEP_DAYS = 31
 
-# 每百万 token 的美元价格：输入、输出、5 分钟缓存写入、1 小时缓存写入、缓存读取（Anthropic API 官方价，2026-11）
-# 按前缀匹配，长的写在前面。fast 模式价格 ×2。
-PRICES: list[tuple[str, str, tuple[float, float, float, float, float]]] = [
-    ("claude-fable-5-2", "Fable 5.2", (8, 40, 10, 16, 0.20)),
-    ("claude-mythos-5-2", "Mythos 5.2", (8, 40, 10, 16, 0.20)),
-    ("claude-fable-5-1", "Fable 5.1", (10, 50, 12.5, 20, 0.25)),
-    ("claude-mythos-5-1", "Mythos 5.1", (10, 50, 12.5, 20, 0.25)),
-    ("claude-fable-5", "Fable 5", (10, 50, 12.5, 20, 1.0)),
-    ("claude-mythos-5", "Mythos 5", (10, 50, 12.5, 20, 1.0)),
-    ("claude-opus-5-5", "Opus 5.5", (4, 20, 5, 8, 0.20)),
-    ("claude-opus-5", "Opus 5", (5, 25, 6.25, 10, 0.50)),
-    ("claude-opus-4-8", "Opus 4.8", (5, 25, 6.25, 10, 0.50)),
-    ("claude-opus-4-7", "Opus 4.7", (5, 25, 6.25, 10, 0.50)),
-    ("claude-opus-4-6", "Opus 4.6", (5, 25, 6.25, 10, 0.50)),
-    ("claude-opus-4-5", "Opus 4.5", (5, 25, 6.25, 10, 0.50)),
-    ("claude-opus-4", "Opus 4", (15, 75, 18.75, 30, 1.50)),
-    ("claude-sonnet-5-5", "Sonnet 5.5", (2, 10, 2.5, 4, 0.10)),
-    ("claude-sonnet-5", "Sonnet 5", (2, 10, 2.5, 4, 0.20)),
-    ("claude-sonnet-4", "Sonnet 4", (3, 15, 3.75, 6, 0.30)),
-    ("claude-haiku-5-5", "Haiku 5.5", (0.10, 0.50, 0.125, 0.20, 0.01)),
-    ("claude-haiku-4-5", "Haiku 4.5", (1, 5, 1.25, 2, 0.10)),
-]
+# 每百万 token 的美元价格：输入、输出、5 分钟缓存写入、1 小时缓存写入、缓存读取（Anthropic API 官方价，2026-12）
+# 系列 → 版本号 → 价格。版本号从模型 ID 里解析，要完全对上才算官方价；表里没有的新版本照样显示自己的名字，
+# 价格先借同系列最接近的旧版本，标成「估价」，等这里补上。fast 模式价格 ×2。
+Price = tuple[float, float, float, float, float]
+_FABLE_52, _FABLE_51, _FABLE_5 = (8, 40, 10, 16, 0.20), (10, 50, 12.5, 20, 0.25), (10, 50, 12.5, 20, 1.0)
+_OPUS_55, _OPUS_45, _OPUS_4 = (4, 20, 5, 8, 0.20), (5, 25, 6.25, 10, 0.50), (15, 75, 18.75, 30, 1.50)
+_SONNET_4, _HAIKU_55 = (3, 15, 3.75, 6, 0.30), (0.10, 0.50, 0.125, 0.20, 0.01)
 HAIKU_55_LONG = (0.50, 2.50, 0.625, 1.0, 0.05)  # Haiku 5.5 单次输入超过 10 万 token 时的价格
+PRICES: dict[str, dict[tuple[int, int], Price]] = {
+    "fable": {(5, 2): _FABLE_52, (5, 1): _FABLE_51, (5, 0): _FABLE_5},
+    "mythos": {(5, 2): _FABLE_52, (5, 1): _FABLE_51, (5, 0): _FABLE_5},
+    "opus": {(5, 6): _OPUS_55, (5, 5): _OPUS_55, (5, 0): _OPUS_45, (4, 8): _OPUS_45, (4, 7): _OPUS_45,
+             (4, 6): _OPUS_45, (4, 5): _OPUS_45, (4, 1): _OPUS_4, (4, 0): _OPUS_4},
+    "sonnet": {(5, 6): (2, 10, 2.5, 4, 0.10), (5, 5): (2, 10, 2.5, 4, 0.10), (5, 0): (2, 10, 2.5, 4, 0.20),
+               (4, 6): _SONNET_4, (4, 5): _SONNET_4, (4, 0): _SONNET_4},
+    "haiku": {(5, 5): _HAIKU_55, (4, 5): (1, 5, 1.25, 2, 0.10)},
+}
+# claude-opus-5-6、claude-haiku-4-5-20251001、claude-opus-4-20250514（没有小版本号，后面是日期）
+_MODEL_ID = re.compile(r"claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)")
 
 # 记录：(时间戳, 模型, 是否 fast, 输入, 5 分钟缓存写入, 1 小时缓存写入, 缓存读取, 输出)
 Rec = tuple[float, str, bool, int, int, int, int, int]
@@ -54,19 +52,28 @@ _loaded = False
 _scanned_at = 0.0
 
 
-def model_info(model: str) -> tuple[str, tuple | None]:
-    for prefix, name, price in PRICES:
-        if model.startswith(prefix):
-            return name, price
-    return model.removeprefix("claude-"), None
+@lru_cache(maxsize=None)
+def model_info(model: str) -> tuple[str, Price | None, bool]:
+    """模型 ID → (显示名, 价格, 是不是官方价)。系列都不认识的，价格是 None。"""
+    m = _MODEL_ID.match(model)
+    if not m:
+        return model.removeprefix("claude-"), None, False
+    family, ver = m[1], (int(m[2]), int(m[3] or 0))
+    name = f"{family.capitalize()} {ver[0]}" + (f".{ver[1]}" if ver[1] else "")
+    known = PRICES.get(family)
+    if not known:
+        return name, None, False
+    if ver in known:
+        return name, known[ver], True
+    return name, known[max((v for v in known if v < ver), default=min(known))], False
 
 
 def cost(rec: Rec) -> float | None:
     _, model, fast, inp, c5, c1h, cr, out = rec
-    _, price = model_info(model)
+    price = model_info(model)[1]
     if price is None:
         return None
-    if model.startswith("claude-haiku-5-5") and inp + c5 + c1h + cr > 100_000:
+    if price is _HAIKU_55 and inp + c5 + c1h + cr > 100_000:
         price = HAIKU_55_LONG
     p_in, p_out, p_5m, p_1h, p_read = price
     usd = (inp * p_in + out * p_out + c5 * p_5m + c1h * p_1h + cr * p_read) / 1e6
@@ -190,9 +197,10 @@ def records(since: float) -> list[Rec]:
 def _tally(recs: list[Rec]) -> dict:
     by_model: dict[str, dict] = {}
     for rec in recs:
-        name, price = model_info(rec[1])
+        name, price, official = model_info(rec[1])
         m = by_model.setdefault(name, {"name": name, "msgs": 0, "input": 0, "output": 0, "cache_write": 0,
-                                       "cache_read": 0, "tokens": 0, "cost": 0.0, "priced": price is not None})
+                                       "cache_read": 0, "tokens": 0, "cost": 0.0, "priced": price is not None,
+                                       "estimated": price is not None and not official})
         _, _, _, inp, c5, c1h, cr, out = rec
         m["msgs"] += 1
         m["input"] += inp
@@ -249,7 +257,7 @@ def describe(views: dict) -> str:
         t = v["total"]
         lines.append(f"【{label}】折合 API 价格 {money(t['cost'])}，共 {tok(t['tokens'])} token，{t['msgs']} 次模型调用")
         for m in v["models"]:
-            price = money(m["cost"]) if m["priced"] else "未知价格"
+            price = (money(m["cost"]) + ("（新模型，按同系列旧版本估价）" if m["estimated"] else "")) if m["priced"] else "未知价格"
             lines.append(f"  - {m['name']}：{price}；输入 {tok(m['input'])}、输出 {tok(m['output'])}、"
                          f"缓存写入 {tok(m['cache_write'])}、缓存读取 {tok(m['cache_read'])}")
     return "\n".join(lines)

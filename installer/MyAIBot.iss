@@ -88,6 +88,10 @@ Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Description: "启动 {#AppName
 ; 客户端内更新（静默）装完后自动重新启动
 Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Flags: nowait; Check: IsUpdate
 
+[UninstallRun]
+; 开机自启的计划任务（名字和 bot/autostart.py 里一致）；没开自启时这条会失败，不影响卸载
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN ""MyAIBot {username}"""; Flags: runhidden; RunOnceId: "DelAutostart"
+
 [UninstallDelete]
 Type: files; Name: "{userstartup}\{#AppName}.vbs"
 Type: filesandordirs; Name: "{app}\_internal"

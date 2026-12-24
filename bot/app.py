@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .tools import desktop  # 先导入：设置 DPI 感知
 from .tools import phone as phone_tools
-from . import blog, dock, fileindex, gemini, island, phone, redact, server, shellicon, sop, suggest, tokenstats, updater, usage, vault, vaultsync, wifi
+from . import autostart, blog, dock, fileindex, gemini, island, phone, redact, server, shellicon, sop, suggest, tokenstats, updater, usage, vault, vaultsync, wifi
 from .agent import BotSession
 from .brand import make_icon
 from . import __version__
@@ -34,26 +34,9 @@ import win32gui
 
 TITLE = "我的 AI Bot"
 UI_DIR = RES_DIR / "bot" / "ui"
-STARTUP_LINK = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup/我的 AI Bot.vbs"
-LAUNCHER = ROOT / "启动 Bot.vbs"
 user32 = ctypes.windll.user32
 user32.GetWindowLongW.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
 user32.SetWindowLongW.argtypes = [ctypes.wintypes.HWND, ctypes.c_int, ctypes.wintypes.LONG]
-
-
-def launcher_script() -> str:
-    """隐藏控制台窗口启动 Bot 的 VBS（子进程继承隐藏的控制台，不会闪黑框）。exe 版直接启动 exe。"""
-    if FROZEN:
-        command = f'"""{sys.executable}"""'
-    else:
-        command = f'"""{ROOT / ".venv" / "Scripts" / "python.exe"}"" -m bot"'
-    return (f'Set sh = CreateObject("WScript.Shell")\r\n'
-            f'sh.CurrentDirectory = "{ROOT}"\r\n'
-            f'sh.Run {command}, 0, False\r\n')
-
-
-def write_launcher(path: Path) -> None:
-    path.write_text(launcher_script(), encoding="utf-16")  # 中文路径必须用 UTF-16
 
 
 MODS = {"ctrl": 0x2, "control": 0x2, "alt": 0x1, "shift": 0x4, "win": 0x8}
@@ -94,7 +77,7 @@ class Api:
         return {"model": cfg.model, "models": MODELS, "policy": cfg.permission_policy,
                 "policies": POLICIES, "effort": cfg.effort, "efforts": EFFORTS,
                 "hotkey": cfg.hotkey, "search_hotkey": cfg.search_hotkey, "note_hotkey": cfg.note_hotkey,
-                "autostart": STARTUP_LINK.exists(),
+                "autostart": autostart.enabled(),
                 "busy": self._app.bot.busy if self._app.bot else False,
                 "version": __version__, "update": self._app.update_info,
                 "pinned": self._app.pinned, "nickname": cfg.nickname, "island": cfg.island,
@@ -244,11 +227,7 @@ class Api:
         return out
 
     def set_autostart(self, on: bool):
-        if on:
-            write_launcher(STARTUP_LINK)
-        elif STARTUP_LINK.exists():
-            STARTUP_LINK.unlink()
-        return STARTUP_LINK.exists()
+        return autostart.set_enabled(on)
 
     def wifi_share(self):
         return wifi.share()
@@ -977,6 +956,9 @@ class BotApp:
             self.auto_hidden = False
             self.show()
             return
+        if msg.get("cmd") == "search":  # MacDesk 菜单栏的搜索图标
+            self.open_search()
+            return
         if msg.get("cmd") == "redact":  # 截图工具栏的「码」：AI 自动打码，结果写回文件，不动面板
             self.submit(redact.process(msg["path"]))
             return
@@ -1284,10 +1266,10 @@ class BotApp:
 
     # ------------------------------------------------------------ 启动
     def run(self) -> None:
-        if not FROZEN and not LAUNCHER.exists():  # exe 版双击 exe 即可
-            write_launcher(LAUNCHER)
-        if FROZEN and STARTUP_LINK.exists() and STARTUP_LINK.read_text(encoding="utf-16") != launcher_script():
-            write_launcher(STARTUP_LINK)  # 开机自启指向当前这份程序（比如从源码版换成安装版）
+        if not FROZEN and not autostart.LAUNCHER.exists():  # exe 版双击 exe 即可
+            autostart.write_launcher(autostart.LAUNCHER)
+        if FROZEN:
+            autostart.maintain()  # 开机自启指向当前这份程序（比如从源码版换成安装版）
         self.bot = BotSession(self.cfg, self.emit, self.ask_permission)
         self.voice = Voice(self.cfg, self.loop, self.emit, self.ask_permission, self.resolve_permission,
                            self._voice_delegate, lambda: self.submit(self.bot.interrupt()), self._voice_level)

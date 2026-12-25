@@ -243,6 +243,12 @@ Bot 工作中可看进度、一键停止；音乐可看进度、切歌、暂停�
   金额 = token × 官方单价（按欧洲央行汇率换成账单币种）；赠金 = `config.yaml` 里 `gemini.credits` 的快照
   − 之后的花费，开了 Cloud Billing 导出到 BigQuery 的话，每天按真实账单核对一次（核对到昨天 0 点），之后的用估算。
   第一次用要装 Google Cloud CLI，在卡片里点「登录 Google 账号」授权一次。
+- **GitHub**（用量面板顶部的「GitHub」标签，代码在 `bot/ghusage.py`）：
+  - Actions：本月免费额度还剩多少、几天后重置，占额度（私有仓库）和不占额度（公开仓库、Pages 部署）的消耗各多少，
+    最占额度的仓库、按机器的明细、存储。GitHub 现在按金额给额度：Free 每月 12 美元，Pro 每月 18 美元。
+  - Pages：今天 / 最近 7 天 / 本月部署了多少次。部署免费、不占 Actions 额度；GitHub 不提供流量数据。
+  - 用本机 GitHub CLI（`gh`）的登录，令牌不另外保存。读账单要多一个 `user` 权限，在卡片里点「授权读取账单」开一次
+    （等于运行 `gh auth refresh -h github.com -s user`）；不授权也能看 Pages 部分。
 
 终端版（调试用）：
 

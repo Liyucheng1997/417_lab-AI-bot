@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .tools import desktop  # 先导入：设置 DPI 感知
 from .tools import phone as phone_tools
-from . import autostart, blog, dock, fileindex, gemini, island, phone, redact, server, shellicon, sop, suggest, tokenstats, updater, usage, vault, vaultsync, wifi
+from . import autostart, blog, dock, fileindex, gemini, ghusage, island, phone, redact, server, shellicon, sop, suggest, tokenstats, updater, usage, vault, vaultsync, wifi
 from .agent import BotSession
 from .brand import make_icon
 from . import __version__
@@ -168,6 +168,11 @@ class Api:
         self._app.usage_cache = None
         return gemini.login()
 
+    def github_login(self):
+        """开命令行窗口让 gh 多要一个读账单的权限；授权完再刷新用量面板。"""
+        self._app.usage_cache = None
+        return ghusage.login()
+
     def open_url(self, which: str):
         import webbrowser
         g = self._app.cfg.gemini or {}
@@ -175,7 +180,8 @@ class Api:
         url = {"billing": usage.BILLING_URL, "usage": usage.USAGE_URL, "admin_keys": usage.ADMIN_KEYS_DOC,
                "g_spend": gemini.SPEND_URL, "g_sdk": "https://cloud.google.com/sdk/docs/install",
                "g_credits": gemini.CREDITS_URL.format(account=account),
-               "g_export": gemini.EXPORT_URL.format(account=account)}.get(which)
+               "g_export": gemini.EXPORT_URL.format(account=account),
+               "gh_billing": ghusage.BILLING_URL, "gh_usage": ghusage.USAGE_URL, "gh_cli": ghusage.CLI_URL}.get(which)
         if url:
             webbrowser.open(url)
 
@@ -1109,7 +1115,7 @@ class BotApp:
 
     # ------------------------------------------------------------ 用量
     def read_usage(self, force: bool = False) -> dict:
-        """订阅额度 + API 用量，同时读；60 秒内重复打开用缓存。"""
+        """订阅额度 + API 用量 + GitHub 额度，同时读；60 秒内重复打开用缓存。"""
         with self._usage_lock:
             if not force and self.usage_cache and time.time() - self.usage_cache["ts"] < 60:
                 return self.usage_cache
@@ -1117,6 +1123,9 @@ class BotApp:
             gem: dict = {}
             gem_thread = threading.Thread(target=lambda: gem.update(gemini.usage(self.cfg.gemini)), daemon=True)
             gem_thread.start()
+            gh: dict = {}
+            gh_thread = threading.Thread(target=lambda: gh.update(ghusage.usage(force)), daemon=True)
+            gh_thread.start()
             api = usage.api_usage(credit=self.cfg.api_credit)
             try:
                 tokens = tokenstats.summary()  # 本机 token 用量折合 API 价格
@@ -1129,7 +1138,10 @@ class BotApp:
             gem_thread.join(timeout=60)
             if not gem:
                 gem = {"error": "读取 Google 账单失败或超时"}
-            self.usage_cache = {"sub": sub, "api": api, "gemini": gem, "tokens": tokens,
+            gh_thread.join(timeout=60)
+            if not gh:
+                gh = {"error": "读取 GitHub 用量失败或超时"}
+            self.usage_cache = {"sub": sub, "api": api, "gemini": gem, "github": gh, "tokens": tokens,
                                 "ts": time.time(), "time": datetime.now().strftime("%H:%M")}
             return self.usage_cache
 

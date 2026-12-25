@@ -557,7 +557,7 @@
     ], 'settings');
   };
 
-  // ---------------- 用量：订阅额度 + API ----------------
+  // ---------------- 用量：订阅额度 + API + GitHub ----------------
   const trim = (x) => String(+x.toFixed(x >= 100 ? 0 : 1));
   const fmtTokens = (n) => (n >= 1e8 ? `${trim(n / 1e8)} 亿` : n >= 1e4 ? `${trim(n / 1e4)} 万` : String(n));
   const fmtUsd = (x) => `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -662,6 +662,63 @@
       <div class="usage-links"><a data-url="g_spend">AI Studio 花费 ↗</a><a data-url="g_credits">Console 赠金 ↗</a>${g.has_export ? '' : '<a data-url="g_export" title="可选：打开后用真实账单核对赠金，误差更小">账单导出 ↗</a>'}</div>`;
   }
 
+  // GitHub：Actions 每月免费额度（按美元算，只有私有仓库占额度）+ Pages 部署次数
+  const fmtGb = (x) => (x > 0 && x < 0.01 ? '<0.01' : String(+x.toFixed(2)));
+
+  function ghActions(b) {
+    if (b.need_scope) return `<p class="usage-note">读账单需要给本机的 GitHub CLI 多开一个 <code>user</code> 权限。点下面的按钮会弹出命令行窗口：按回车打开浏览器，粘贴验证码（已自动复制），确认授权，再回来点「刷新」。</p>
+      <div class="key-row"><button class="btn btn-primary btn-sm" id="gh-login">授权读取账单</button></div>`;
+    if (b.error) return `<p class="usage-note err">${esc(b.error)}</p><div class="usage-links"><a id="gh-login">重新授权</a><a data-url="gh_billing">去网页看 ↗</a></div>`;
+    const pct = b.quota ? (b.used / b.quota) * 100 : 0;
+    const level = pct >= 95 ? 'danger' : pct >= 80 ? 'warn' : '';
+    const meter = b.quota
+      ? `<div class="meter credit ${level}"><div class="meter-top"><span>本月免费额度 剩余</span><b>${fmtUsd(b.remaining)}<small> / ${fmtUsd(b.quota)}</small></b></div>
+        <div class="meter-bar"><i style="width:${Math.min(100, pct)}%"></i></div>
+        <small>已用 ${fmtSmall(b.used, 'USD')}（${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%） · ${b.days_left} 天后重置</small></div>`
+      : `<p class="usage-note">不认识的套餐「${esc(b.plan)}」，不知道免费额度是多少。本月占额度的消耗：${fmtSmall(b.used, 'USD')}</p>`;
+    const min = (n) => `${n.toLocaleString('en-US')} 分钟`;
+    const machines = b.machines.map((m) => `<div class="gh-row" title="占额度 ${fmtSmall(m.used, 'USD')}，免费 ${fmtSmall(m.free, 'USD')}"><span>${esc(m.name)}</span><small>${min(m.minutes)}</small><b>${fmtSmall(m.used + m.free, 'USD')}</b></div>`).join('');
+    const repos = b.repos.map((r) => `<div class="gh-row" title="${esc(r.name)}"><span>${esc(r.name)}</span><small>${min(r.minutes)}</small><b>${fmtSmall(r.cost, 'USD')}</b></div>`).join('');
+    const space = [['Actions 存储', b.storage], ['Git LFS 存储', b.lfs]].filter(([, s]) => s.quota)
+      .map(([n, s]) => `<div class="gh-row"><span>${n}</span><small>免费 ${s.quota} GB</small><b>${fmtGb(s.used)} GB</b></div>`).join('');
+    return `${meter}<div class="stats">
+        <div title="私有仓库跑 Actions，从免费额度里扣。这个月从私有改成公开的仓库会漏算，可能比 GitHub 网页少几分钱"><small>占额度</small><b>${fmtSmall(b.used, 'USD')}</b><small>${min(b.minutes.quota)}</small></div>
+        <div title="公开仓库跑 Actions、GitHub 自带的 Pages 部署都免费，不扣额度"><small>不占额度</small><b>${fmtSmall(b.free, 'USD')}</b><small>${min(b.minutes.free)}</small></div>
+        <div title="超出免费额度后真正要付的钱"><small>实际扣费</small><b>${fmtUsd(b.billed)}</b><small>${b.month} 月至今</small></div>
+      </div>
+      ${repos ? `<div class="usage-sub">最占额度的仓库</div><div class="gh-list">${repos}</div>` : ''}
+      ${machines ? `<div class="usage-sub">按机器（含不占额度的）</div><div class="gh-list">${machines}</div>` : ''}
+      ${space ? `<div class="usage-sub">存储</div><div class="gh-list">${space}</div>` : ''}
+      <div class="usage-links"><a data-url="gh_billing">GitHub 账单 ↗</a><a data-url="gh_usage">每天明细 ↗</a></div>`;
+  }
+
+  function ghPages(p) {
+    if (p.error) return `<p class="usage-note err">${esc(p.error)}</p>`;
+    const max = Math.max(...p.daily.map((d) => d.count), 1);
+    const bars = p.daily.map((d) => `<div title="${esc(d.label)}：部署 ${d.count} 次">
+        <i style="height:${Math.max(d.count ? 8 : 2, Math.round((d.count / max) * 100))}%"></i><small>${esc(d.label)}</small></div>`).join('');
+    const top = p.top.map((r) => `<div class="gh-row" title="${esc(r.name)}"><span>${esc(r.name)}</span><b>${r.count} 次</b></div>`).join('');
+    const h = p.hour;
+    const hot = h.count >= h.limit * 0.8 ? `<p class="usage-note err">${esc(h.repo)} 一小时内部署了 ${h.count} 次，接近每小时 ${h.limit} 次的限制。</p>` : '';
+    return `${hot}<div class="stats">
+        <div><small>今天</small><b>${p.today}</b><small>次部署</small></div>
+        <div><small>最近 7 天</small><b>${p.week}</b><small>次部署</small></div>
+        <div><small>本月</small><b>${p.month}</b><small>${p.sites} 个网站</small></div>
+      </div>
+      <div class="spark-h">每天部署次数</div><div class="spark">${bars}</div>
+      ${top ? `<div class="usage-sub">本月部署最多</div><div class="gh-list">${top}</div>` : ''}
+      <p class="usage-note value-note">Pages 部署免费，不占 Actions 额度，也没有总次数上限。限制是每个网站每小时 ${h.limit} 次、最大 1 GB、每月流量约 100 GB（GitHub 不提供流量数据）。</p>`;
+  }
+
+  function usageGithub(g) {
+    const sec = (title, sub, html) => `<div class="usage-sec"><div class="usage-h">${title}<small>${esc(sub)}</small></div>${html}</div>`;
+    if (!g) return '';
+    if (g.need_cli) return sec('GitHub', '', `<p class="usage-note">用本机的 GitHub CLI 读取，先装上再登录。</p><div class="usage-links"><a data-url="gh_cli">安装 GitHub CLI ↗</a></div>`);
+    if (g.need_login) return sec('GitHub', '', `<p class="usage-note">登录一次 GitHub 后显示 Actions 免费额度和 Pages 部署次数。</p><div class="key-row"><button class="btn btn-primary btn-sm" id="gh-login">登录 GitHub</button></div>`);
+    if (g.error) return sec('GitHub', '', `<p class="usage-note err">${esc(g.error)}</p>`);
+    return sec('GitHub Actions', g.billing.plan ? `${g.login} · ${g.billing.plan}` : g.login, ghActions(g.billing)) + sec('GitHub Pages', '网站部署', ghPages(g.pages));
+  }
+
   // 订阅里用掉的 token 按 API 官方价格折算（今天 / 7 天 / 30 天，按模型分开）
   const RANGES = { today: '今天', '7d': '7 天', '30d': '30 天' };
   const prefGet = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
@@ -704,7 +761,7 @@
 
   function renderUsage(u) {
     lastUsage = u;
-    const TABS = { sub: '订阅额度', api: 'Claude API', gemini: 'Gemini API' };
+    const TABS = { sub: '订阅额度', api: 'Claude API', gemini: 'Gemini API', github: 'GitHub' };
     if (!TABS[usageTab]) usageTab = 'sub';
     const tabs = `<div class="seg usage-tabs" id="usage-tabs">${Object.entries(TABS).map(([k, label]) =>
       `<button data-tab="${k}" class="${usageTab === k ? 'on' : ''}">${label}</button>`).join('')}</div>`;
@@ -712,6 +769,7 @@
       ? `<div class="usage-sec"><div class="usage-h">Claude API<small>Claude Console</small></div>${usageApi(u.api)}</div>`
       : usageTab === 'gemini'
       ? `<div class="usage-sec"><div class="usage-h">Gemini API<small>Google AI Studio</small></div>${usageGemini(u.gemini)}</div>`
+      : usageTab === 'github' ? usageGithub(u.github)
       : `<div class="usage-sec"><div class="usage-h">Claude 订阅<small>本机 Claude Code</small></div>${usageSub(u.sub)}</div>
          <div class="usage-sec"><div class="usage-h">折合 API 价格<small>本机所有 Claude Code 会话</small></div>${usageValue(u.tokens)}</div>`;
     pop.innerHTML = `${tabs}${body}<div class="usage-foot"><span>更新于 ${esc(u.time)}</span><a id="usage-refresh">刷新</a></div>`;
@@ -721,6 +779,10 @@
     pop.querySelectorAll('#gem-login').forEach((b) => b.onclick = async () => {
       const r = await api.gemini_login();
       if (r.ok) toast('在弹出的浏览器里授权，完成后点「刷新」', 'success'); else toast(r.error, 'error');
+    });
+    pop.querySelectorAll('#gh-login').forEach((b) => b.onclick = async () => {
+      const r = await api.github_login();
+      if (r.ok) toast('在弹出的窗口里按回车，浏览器授权后回来点「刷新」', 'success'); else toast(r.error, 'error');
     });
     pop.querySelectorAll('#usage-range button').forEach((b) => b.onclick = () => {
       usageRange = b.dataset.range; prefSet('usageRange', usageRange); renderUsage(lastUsage);

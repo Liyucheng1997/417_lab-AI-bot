@@ -774,7 +774,7 @@
          <div class="usage-sec"><div class="usage-h">折合 API 价格<small>本机所有 Claude Code 会话</small></div>${usageValue(u.tokens)}</div>`;
     pop.innerHTML = `${tabs}${body}<div class="usage-foot"><span>更新于 ${esc(u.time)}</span><a id="usage-refresh">刷新</a></div>`;
     pop.querySelectorAll('#usage-tabs button').forEach((b) => b.onclick = () => {
-      usageTab = b.dataset.tab; prefSet('usageTab', usageTab); renderUsage(lastUsage);
+      usageTab = b.dataset.tab; prefSet('usageTab', usageTab); renderUsage(lastUsage); pop.scrollTop = 0;
     });
     pop.querySelectorAll('#gem-login').forEach((b) => b.onclick = async () => {
       const r = await api.gemini_login();

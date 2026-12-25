@@ -36,7 +36,8 @@ body { background: var(--bg); }
 .update-bar.working #btn-update, .update-bar.working #btn-update-close { display: none; }
 
 /* 用量卡片 */
-.usage-pop { width: 320px; padding: 6px 14px 10px; max-height: calc(100vh - 64px); overflow-y: auto; }
+/* 始终给滚动条留 8px（从右边距里扣）：各标签页有长有短，否则切换时滚动条一出一没，文字会左右跳 */
+.usage-pop { width: 320px; padding: 6px 6px 10px 14px; max-height: calc(100vh - 64px); overflow-y: auto; scrollbar-gutter: stable; }
 .usage-loading { padding: 18px 0; text-align: center; color: var(--text-3); font-size: 12.5px; }
 .usage-sec { padding: 10px 0 12px; border-bottom: 1px solid var(--line); }
 .usage-h { display: flex; align-items: baseline; gap: 6px; font-weight: 600; font-size: 13px; letter-spacing: -0.01em; margin-bottom: 8px; }

@@ -10,6 +10,7 @@ import ctypes.wintypes
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -22,6 +23,7 @@ from .tools import phone as phone_tools
 from . import autostart, blog, dock, fileindex, gemini, ghusage, island, phone, redact, server, shellicon, sop, suggest, tokenstats, updater, usage, vault, vaultsync, wifi
 from .agent import BotSession
 from .brand import make_icon
+from .cleaner import ARG as CLEANER_ARG, TITLE as CLEANER_TITLE
 from . import __version__
 from .config import CONFIG_PATH, EFFORTS, FROZEN, MEMORY_PATH, MODELS, POLICIES, RES_DIR, ROOT, Config
 from .voice import Voice
@@ -237,6 +239,9 @@ class Api:
 
     def wifi_share(self):
         return wifi.share()
+
+    def open_cleaner(self, theme: str = "light"):
+        return self._app.open_cleaner(theme)
 
     def open_path(self, which: str):
         os.startfile(str({"config": CONFIG_PATH, "memory": MEMORY_PATH, "folder": ROOT}[which]))
@@ -510,6 +515,9 @@ class Api:
     def phone_connect(self, addr: str):
         return phone.connect(addr)
 
+    def phone_reconnect(self, addr: str):
+        return phone.reconnect(addr)
+
     def phone_disconnect(self, serial: str):
         phone.disconnect(serial)
 
@@ -592,6 +600,8 @@ class BotApp:
         self.vault_sync = vaultsync.VaultSync(self.vault, lambda: str(self.cfg.vault_server or ""), self.emit)
         self._suggesting = False
         self._quitting = False
+        self._cleaner: subprocess.Popen | None = None  # 缓存清理窗口（单独的进程）
+        self._cleaner_lock = threading.Lock()
         self.edge: dock.EdgeHandle | None = None
         self.island: island.Island | None = None
         self._pending: dict[str, asyncio.Future] = {}
@@ -929,6 +939,30 @@ class BotApp:
         threading.Thread(target=self.quit, daemon=True).start()
         return False  # 先取消这次关闭，quit() 收拾好后台再真正关窗口
 
+    # ------------------------------------------------------------ 缓存清理
+    def open_cleaner(self, theme: str = "light") -> dict:
+        """打开缓存清理窗口（已经开着就叫到最前面），等它出来后把面板收起来，免得挡着。"""
+        with self._cleaner_lock:
+            if not self._cleaner or self._cleaner.poll() is not None:
+                cmd = [sys.executable] if FROZEN else [sys.executable, "-m", "bot"]
+                self._cleaner = subprocess.Popen(
+                    [*cmd, CLEANER_ARG, "--theme", "dark" if theme == "dark" else "light", "--parent", str(os.getpid())],
+                    cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+            for _ in range(200):  # 冷启动要几秒
+                hwnd = win32gui.FindWindow(None, CLEANER_TITLE)
+                if hwnd and win32gui.IsWindowVisible(hwnd):
+                    break
+                if self._cleaner.poll() is not None:
+                    return {"ok": False, "error": "缓存清理没能打开，原因见 data\\cleaner.log"}
+                time.sleep(0.1)
+            else:
+                return {"ok": False, "error": "缓存清理窗口一直没出来，再试一次"}
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        self.hide()
+        return {"ok": True}
+
     # ------------------------------------------------------------ 猜你想做
     def suggestions(self, refresh: bool = False) -> dict | None:
         """先返回缓存；缓存旧了（或要求换一批）就在后台让 Haiku 重新猜，猜好了推给网页。"""
@@ -990,7 +1024,7 @@ class BotApp:
         if now - self._iphone_cache[0] > 30:
             self._iphone_cache = (now, bool(phone.iphone_receiver()))
         st = {"tools": phone.available(), "version": phone.tools_version(), "download": self._phone_dl,
-              "settings": self._phone_opts(), "known": phone.known(), "iphone": self._iphone_cache[1],
+              "settings": self._phone_opts(), "known": [], "iphone": self._iphone_cache[1],
               "devices": [], "mirrors": [s for s, m in phone.MIRRORS.items() if m.alive()],
               "pairing": None, "shots": str(phone.SHOT_DIR)}
         if self.pairing:
@@ -1001,6 +1035,7 @@ class BotApp:
                 st["nearby"] = phone.nearby(st["devices"])
             except Exception as e:
                 st["error"] = f"读取设备失败：{e}"
+        st["known"] = phone.known_with_status(st["devices"])
         return st
 
     def phone_setup(self) -> None:
@@ -1264,6 +1299,8 @@ class BotApp:
         except Exception:
             pass
         sop.stop()
+        if self._cleaner and self._cleaner.poll() is None:
+            self._cleaner.terminate()  # 同一个 exe，开着的话更新时覆盖不了
         try:
             phone.shutdown()  # 关掉投屏窗口和 adb 服务（不然更新时 adb.exe 被占用，覆盖不了）
         except Exception:

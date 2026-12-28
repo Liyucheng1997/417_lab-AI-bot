@@ -22,6 +22,7 @@ import random
 import re
 import shlex
 import shutil
+import socket
 import string
 import subprocess
 import threading
@@ -220,7 +221,8 @@ def _props(serial: str) -> dict:
     m = re.findall(r"(\d+)x(\d+)", out)
     if m:
         size = tuple(int(v) for v in m[-1])  # 有 Override size 时取最后一个
-    return {"name": name, "os": os_name, "sdk": int(p["ro.build.version.sdk"] or 0), "size": size}
+    return {"name": name, "os": os_name, "sdk": int(p["ro.build.version.sdk"] or 0), "size": size,
+            "hw": allp.get("ro.serialno", "").strip() or ("" if is_wireless(serial) else serial)}
 
 
 def _battery(serial: str) -> int | None:
@@ -244,13 +246,15 @@ def devices() -> list[dict]:
         serial, state = parts[0], parts[1]
         extra = dict(p.split(":", 1) for p in parts[2:] if ":" in p)
         row = {"serial": serial, "state": state, "wireless": is_wireless(serial),
-               "name": extra.get("model", "").replace("_", " ") or serial, "os": "", "battery": None}
+               "name": extra.get("model", "").replace("_", " ") or serial, "os": "", "battery": None,
+               "hw": "" if is_wireless(serial) else serial}
         if state == "device":
             info = _info_cache.get(serial)
             if not info or time.time() - info["ts"] > 60:
                 info = {**_props(serial), "battery": _battery(serial), "ts": time.time()}
                 _info_cache[serial] = info
-            row.update(name=info["name"], os=info["os"], battery=info["battery"], sdk=info["sdk"], size=info["size"])
+            row.update(name=info["name"], os=info["os"], battery=info["battery"], sdk=info["sdk"], size=info["size"],
+                       hw=info["hw"])
             if row["wireless"]:
                 host = serial.split(":")[0] if ":" in serial else ""
                 if host:
@@ -278,7 +282,12 @@ def default_serial() -> str | None:
     return ready[0] if len(ready) == 1 else None
 
 
-# ---------------------------------------------------------------- 记住的无线地址
+# ---------------------------------------------------------------- 记住的手机
+# phone.json 的 known：{"IP:端口": {name, ts 上次连上的时间, hw 手机序列号, mac}}。
+# 认手机靠序列号（IP 会变），以前存的记录没有序列号，就先按名字认，下次连上时补齐。
+_state_lock = threading.RLock()
+
+
 def _load_state() -> dict:
     try:
         return json.loads(STATE_PATH.read_text(encoding="utf-8"))
@@ -287,44 +296,121 @@ def _load_state() -> dict:
 
 
 def _save_state(state: dict) -> None:
+    """先写临时文件再替换：写到一半被关掉也不会把记住的手机弄丢。"""
     DATA_DIR.mkdir(exist_ok=True)
-    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp = STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, STATE_PATH)
 
 
-def remember(addr: str, name: str) -> None:
-    """记住连过的无线手机（同一个 IP 只留一条：无线调试每次开关端口都会变）。"""
-    st = _load_state()
-    known = st.setdefault("known", {})
+def _same_phone(rec: dict, name: str, hw: str) -> bool:
+    if rec.get("hw") and hw:
+        return rec["hw"] == hw
+    return bool(name) and rec.get("name") == name
+
+
+def remember(addr: str, name: str, hw: str = "") -> None:
+    """记住连过的无线手机。同一台手机、同一个 IP 都只留一条（IP 和无线调试的端口都会变）。"""
     host = addr.split(":")[0]
-    for a in [a for a in known if a.split(":")[0] == host]:
-        known.pop(a)
-    known[addr] = {"name": name, "ts": int(time.time())}
-    _save_state(st)
+    mac = _arp_table().get(host, "")
+    with _state_lock:
+        st = _load_state()
+        old = st.get("known", {})
+        dup = [a for a, r in old.items() if a.split(":")[0] == host or _same_phone(r, name, hw)]
+        prev = next((old[a] for a in dup), {})
+        if not hw and prev:  # 刚连上时偶尔读不到手机信息，别拿空的盖掉原来的名字
+            name, hw = prev.get("name") or name, prev.get("hw", "")
+        st["known"] = {a: r for a, r in old.items() if a not in dup}
+        st["known"][addr] = {"name": name, "ts": int(time.time()), "hw": hw, "mac": mac or prev.get("mac", "")}
+        _save_state(st)
 
 
 def _remember_serial(serial: str) -> None:
     """adb 用 mDNS 名字（adb-xxx._adb-tls-connect._tcp）自动连上的手机：查出它的 IP 地址再记住。"""
     try:
+        info = device_info(serial)
         if re.match(r"^[\d.]+:\d+$", serial):
-            remember(serial, device_info(serial)["name"])
+            remember(serial, info["name"], info["hw"])
             return
         for name, kind, addr in _mdns_services():
             if kind.startswith("_adb-tls-connect") and serial.startswith(name):
-                remember(addr, device_info(serial)["name"])
+                remember(addr, info["name"], info["hw"])
                 return
     except Exception as e:
         _log("记住手机地址失败", serial, e)
 
 
 def forget(addr: str) -> None:
-    st = _load_state()
-    st.get("known", {}).pop(addr, None)
-    _save_state(st)
+    with _state_lock:
+        st = _load_state()
+        st.get("known", {}).pop(addr, None)
+        _save_state(st)
+    _known_status.pop(addr, None)
 
 
 def known() -> list[dict]:
     rows = [{"addr": a, **v} for a, v in _load_state().get("known", {}).items()]
     return sorted(rows, key=lambda r: -r.get("ts", 0))
+
+
+# 记住的手机现在什么情况（后台每轮更新，面板直接读）：
+#   refused 手机在网络里、无线端口关着   away 网络里没找到   unauthorized 等手机上点允许   restoring 正在用数据线恢复无线
+_known_status: dict[str, str] = {}
+
+
+def _connected(rec: dict, devs: list[dict], wireless_only: bool = False) -> bool:
+    host = rec["addr"].split(":")[0]
+    for d in devs:
+        if d["state"] != "device" or (wireless_only and not d["wireless"]):
+            continue
+        if d["serial"].split(":")[0] == host or _same_phone(rec, d["name"], d.get("hw", "")):
+            return True
+    return False
+
+
+def known_with_status(devs: list[dict]) -> list[dict]:
+    return [{**r, "online": _connected(r, devs), "status": _known_status.get(r["addr"], "")} for r in known()]
+
+
+# ---------------------------------------------------------------- 在局域网里找手机
+def _arp_table() -> dict[str, str]:
+    """电脑知道的局域网设备：{IP: MAC}。"""
+    try:
+        out = subprocess.run(["arp", "-a"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                             creationflags=NO_WINDOW).stdout.decode("ascii", "ignore")
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    rows = re.findall(r"^\s+([\d.]+)\s+((?:[0-9a-f]{2}-){5}[0-9a-f]{2})", out, re.M | re.I)
+    return {ip: mac.lower() for ip, mac in rows}
+
+
+def _probe(host: str, port: int = 5555, timeout: float = 3) -> str:
+    """open 端口开着 / refused 设备在、端口关着 / away 没有回应。Windows 上「拒绝」要 2 秒才返回，超时别设太短。"""
+    try:
+        socket.create_connection((host, port), timeout=timeout).close()
+        return "open"
+    except ConnectionRefusedError:
+        return "refused"
+    except OSError:
+        return "away"
+
+
+def _locate(rec: dict, sweep: bool = False) -> tuple[str, str]:
+    """(状态, IP)。手机换了 IP 就按 MAC 找；sweep=True 时先把整个网段问一遍（只在主人点「连接」时做）。"""
+    host, _, port = rec["addr"].partition(":")
+    port, mac = int(port or 5555), rec.get("mac", "")
+    state = _probe(host, port)
+    if not mac or (state != "away" and _arp_table().get(host) in (mac, None)):
+        return state, host
+    if sweep:
+        base = host.rsplit(".", 1)[0]
+        ts = [threading.Thread(target=_probe, args=(f"{base}.{i}", port, 1), daemon=True) for i in range(1, 255)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(3)
+    new = next((ip for ip, m in _arp_table().items() if m == mac and ip != host), None)
+    return (_probe(new, port), new) if new else ("away", host)
 
 
 # ---------------------------------------------------------------- 连接
@@ -338,16 +424,45 @@ def connect(addr: str, quiet: bool = False) -> dict:
     ok = "connected to" in out and "cannot" not in out and "failed" not in out
     if ok:
         time.sleep(0.5)
-        try:
-            remember(addr, device_info(addr)["name"])
-        except Exception:
-            pass
+        _remember_serial(addr)
         return {"ok": True, "serial": addr}
     if not quiet:
         _log("adb connect", addr, out)
     adb("disconnect", addr, timeout=5)  # 连不上的地址别留在列表里显示 offline
-    hint = "确认手机和电脑在同一个 Wi-Fi，并且手机上的无线调试 / 网络 ADB 是开着的"
-    return {"ok": False, "error": f"连不上 {addr}。{hint}"}
+    if "authenticate" in out or "unauthorized" in out:
+        reason = "unauthorized"
+    else:
+        host, _, port = addr.partition(":")
+        reason = "refused" if "10061" in out or "refused" in out else _probe(host, int(port))
+    return {"ok": False, "reason": reason, "error": _why(reason, addr)}
+
+
+def _why(reason: str, addr: str) -> str:
+    if reason == "unauthorized":
+        return "手机还没允许这台电脑：解锁手机，在弹出的「允许调试」里勾上「始终允许」再点允许"
+    if reason == "refused":
+        if addr.endswith(":5555"):
+            return "手机在线，但无线端口关着（手机重启后会这样）。用数据线插一下电脑，Bot 会自动重新打开"
+        return "手机在线，但这个端口关着。打开手机的「无线调试」，看一下页面上现在的端口"
+    return f"没找到 {addr.split(':')[0]}。确认手机亮着屏、和电脑连的是同一个 Wi-Fi"
+
+
+def reconnect(addr: str) -> dict:
+    """主人点了记住的手机上的「连接」：先找到它现在的地址，再连。"""
+    rec = next((r for r in known() if r["addr"] == addr), None)
+    if not rec:
+        return connect(addr)
+    for item in nearby():
+        if _is_nearby(rec, item):
+            r = connect(item["addr"])
+            if r["ok"]:
+                return r
+    state, host = _locate(rec, sweep=True)
+    now = f"{host}:{addr.partition(':')[2]}"
+    r = connect(now) if state == "open" else {"ok": False, "reason": state, "error": _why(state, now)}
+    if not r["ok"]:
+        _known_status[addr] = r["reason"]
+    return r
 
 
 def disconnect(serial: str) -> None:
@@ -433,27 +548,67 @@ def nearby(devs: list[dict] | None = None) -> list[dict]:
     return out
 
 
+def _is_nearby(rec: dict, item: dict) -> bool:
+    """mDNS 广播的名字是 adb-<序列号>-xxxxxx，IP 变了也认得出是哪台。"""
+    return item["host"] == rec["addr"].split(":")[0] or bool(rec.get("hw") and item["name"].startswith(f"adb-{rec['hw']}-"))
+
+
+_restore_tried: dict[str, float] = {}
+
+
+def _restore_wireless(rec: dict, devs: list[dict]) -> str | None:
+    """手机重启后 5555 端口会关掉。记住的手机一插上数据线，就自动重新打开端口并连上。"""
+    for d in devs:
+        if d["wireless"] or d["state"] != "device" or not _same_phone(rec, d["name"], d["hw"]):
+            continue
+        m = MIRRORS.get(d["serial"])
+        if m and m.alive():  # 正用数据线投屏：重开端口会断一下，别打断
+            return None
+        if time.time() - _restore_tried.get(d["serial"], 0) < 600:  # 没成功也别一直重启手机的调试服务
+            return None
+        _restore_tried[d["serial"]] = time.time()
+        _known_status[rec["addr"]] = "restoring"
+        r = to_wireless(d["serial"])
+        _log("插上数据线，自动恢复无线：", rec["name"], r.get("serial") or r.get("error"))
+        if r["ok"]:
+            _restore_tried.pop(d["serial"], None)
+            return r["serial"]
+        return None
+    return None
+
+
 def auto_connect_once() -> list[str]:
-    """把记住的手机重新连上：无线调试的端口每次都会变，按 IP 在 mDNS 广播里找新端口；老式 5555 端口直接连。"""
+    """把记住的手机重新连上：无线调试的端口每次都会变，在 mDNS 广播里找；老式 5555 端口直接连。"""
     if not available():
         return []
     devs = devices()
-    online = {d["serial"] for d in devs if d["state"] == "device"}
-    hosts_online = {s.split(":")[0] for s in online if ":" in s}
-    known_hosts = {k["addr"].split(":")[0]: k["addr"] for k in known()}
+    around = nearby(devs)
     joined = []
-    for item in nearby(devs):
-        if item["host"] in known_hosts and item["host"] not in hosts_online:
-            if connect(item["addr"], quiet=True)["ok"]:
-                joined.append(item["addr"])
-                hosts_online.add(item["host"])
-    for host, addr in known_hosts.items():
-        if host not in hosts_online and addr.endswith(":5555"):
-            if connect(addr, quiet=True)["ok"]:
-                joined.append(addr)
-    for s in online:  # adb 自己用 mDNS 名字连上的，也记一下 IP
-        if "_adb-tls-connect" in s and not any(k.split(":")[0] in s for k in known_hosts.values()):
-            _remember_serial(s)
+    for d in devs:  # adb 自己用 mDNS 名字连上的，也记一下 IP
+        if d["state"] == "device" and "_adb-tls-connect" in d["serial"]:
+            _remember_serial(d["serial"])
+    for rec in known():
+        addr = rec["addr"]
+        if _connected(rec, devs, wireless_only=True):
+            _known_status.pop(addr, None)
+            continue
+        got, status = None, ""
+        for item in around:
+            if _is_nearby(rec, item) and connect(item["addr"], quiet=True)["ok"]:
+                got = item["addr"]
+                break
+        if not got:
+            status, host = _locate(rec)
+            if status == "open":
+                r = connect(f"{host}:{addr.partition(':')[2]}", quiet=True)
+                got, status = r.get("serial"), r.get("reason", "")
+        if not got and addr.endswith(":5555"):
+            got = _restore_wireless(rec, devs)
+        if got:
+            joined.append(got)
+            _known_status.pop(addr, None)
+        else:
+            _known_status[addr] = status
     if joined:
         _log("自动连上：", joined)
     return joined

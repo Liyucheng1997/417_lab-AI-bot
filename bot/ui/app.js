@@ -540,6 +540,7 @@
       { label: '顶部灵动岛', toggle: () => !!state.island, run: async (on) => (state.island = await api.set_island(on)) },
       { label: '开机自动启动', toggle: () => !!state.autostart, run: async (on) => (state.autostart = await api.set_autostart(on)) },
       '-',
+      { label: '清理 AI 缓存…', run: openCleaner },
       { label: '分享当前 WiFi…', run: openWifi },
       { label: '截图与识字', sub: [
         { label: '打开录屏文件夹', hint: 'Ctrl+F1 录屏', run: () => api.sop_cmd('record-folder') },
@@ -917,6 +918,13 @@
     };
   }
 
+  // ---------------- 清理 AI 缓存：单独的窗口（bot/cleaner/），窗口出来后面板自动收起 ----------------
+  async function openCleaner() {
+    toast('正在打开缓存清理…');
+    const r = await api.open_cleaner(document.documentElement.dataset.theme);
+    if (!r.ok) toast(r.error, 'error');
+  }
+
   // ---------------- 分享当前 WiFi：手机相机扫码直接连，名称和密码可以复制了发给别人 ----------------
   async function openWifi() {
     closePop();
@@ -1195,7 +1203,7 @@
       return;
     }
     setup.hidden = true; main.hidden = false;
-    renderDevices(); renderPairing(); renderKnown(); renderIos(); renderPhoneSettings();
+    renderDevices(); renderPairing(); renderIos(); renderPhoneSettings();
     $('#ph-foot').innerHTML = `投屏组件：scrcpy ${esc(st.version || '')}（开源，Genymobile） · <a id="ph-shots">打开手机截图文件夹</a>`;
     $('#ph-shots').onclick = () => api.phone_open_shots();
   }
@@ -1230,15 +1238,35 @@
       ${actions ? `<div class="dev-actions">${actions}</div>` : ''}${hint ? `<div class="dev-hint">${hint}</div>` : ''}</div>`;
   }
 
+  // 连过、现在没连上的手机：一直留在「我的手机」里，说清楚为什么没连上、要做什么
+  const KNOWN_STATE = {
+    refused: (usb) => usb
+      ? ['无线端口关着', '手机重启后会这样。<b>用数据线插一下电脑</b>，Bot 会自动重新打开无线，连上后就能拔线。手机上弹出「允许 USB 调试吗？」时点允许。']
+      : ['无线调试没开', '在手机的开发者选项里打开<b>无线调试</b>，Bot 会自动连上，不用再扫码。'],
+    away: () => ['没找到手机', '手机连上和电脑同一个 Wi-Fi 后会自动连上。'],
+    unauthorized: () => ['等待手机授权', '解锁手机，在弹出的「允许调试」里勾上「始终允许」，再点<b>允许</b>。'],
+    restoring: () => ['正在恢复无线', '先别拔线。手机上弹出「允许 USB 调试吗？」时点<b>允许</b>。'],
+  };
+  function knownCard(k) {
+    const [tag, hint] = (KNOWN_STATE[k.status] || (() => ['正在找手机', '']))(k.addr.endsWith(':5555'));
+    const last = new Date(k.ts * 1000);
+    const busy = P.busy[k.addr];
+    return `<div class="ph-card" data-serial="${esc(k.addr)}"><div class="dev">${phoneIcon('wait')}
+      <div class="dev-main"><div class="dev-name" title="${esc(k.addr)}">${esc(k.name)}</div>
+      <div class="dev-sub"><span class="tag warn">${tag}</span>上次连接 ${last.getMonth() + 1} 月 ${last.getDate()} 日</div></div></div>
+      <div class="dev-actions"><button class="btn btn-sm btn-primary" data-a="reconnect"${busy ? ' disabled' : ''}>${busy ? '<i class="ph-busy"></i>连接中' : '连接'}</button>
+      <button class="btn btn-sm" data-a="forget">忘记</button></div>${hint ? `<div class="dev-hint">${hint}</div>` : ''}</div>`;
+  }
+
   function renderDevices() {
-    const box = $('#ph-devices'), list = P.st.devices || [];
-    const sig = JSON.stringify([list, P.st.mirrors, P.busy, P.st.nearby]);
+    const box = $('#ph-devices'), list = P.st.devices || [], offline = (P.st.known || []).filter((k) => !k.online);
+    const sig = JSON.stringify([list, offline, P.st.mirrors, P.busy, P.st.nearby]);
     if (box.dataset.sig === sig) return;  // 没变就不重画（免得按钮闪）
     box.dataset.sig = sig;
-    box.innerHTML = list.length ? list.map(deviceCard).join('')
+    box.innerHTML = list.length || offline.length ? list.map(deviceCard).join('') + offline.map(knownCard).join('')
       : `<div class="ph-card ph-empty"><b>还没有连上手机</b>${(P.st.nearby || []).length ? `同一个 Wi-Fi 里发现 ${P.st.nearby.length} 台开着无线调试的手机（${P.st.nearby.map((n) => esc(n.host)).join('、')}），用下面的二维码配对一次就能用`
         : '手机打开「无线调试」，用下面的二维码配对一次，以后自动连上'}${P.st.error ? `<br><span style="color:var(--danger)">${esc(P.st.error)}</span>` : ''}</div>`;
-    box.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => phoneAction(b.closest('[data-serial]').dataset.serial, b.dataset.a));
+    box.querySelectorAll('[data-a]').forEach((b) => b.onclick = () => phoneAction(b.closest('[data-serial]').dataset.serial, b.dataset.a, b));
     const ready = phoneDevices();
     $('#ph-send').hidden = !ready.length;
     const t = phoneTarget();
@@ -1246,7 +1274,20 @@
     $('#ph-text').placeholder = ready.length > 1 ? `打字发到「${name}」当前的输入框（中文也行），Enter 发送` : '在这里打字（中文也行），按 Enter 发到手机当前的输入框';
   }
 
-  async function phoneAction(serial, a) {
+  async function phoneAction(serial, a, btn) {
+    if (a === 'reconnect') {
+      P.busy[serial] = a; renderDevices();
+      const r = await api.phone_reconnect(serial);
+      delete P.busy[serial];
+      toast(r.ok ? '已连接' : r.error, r.ok ? 'success' : 'error');
+      phoneRefresh();
+      return;
+    }
+    if (a === 'forget') {  // 点两下才删，免得误点
+      if (!btn.dataset.sure) { btn.dataset.sure = 1; btn.textContent = '确定忘记？'; return; }
+      await api.phone_forget(serial); phoneRefresh();
+      return;
+    }
     P.target = serial;
     if (a === 'mirror') {
       P.busy[serial] = 'mirror'; renderDevices();
@@ -1333,20 +1374,6 @@
   }
   $('#ph-connect').onclick = () => phoneConnect($('#ph-addr').value);
   $('#ph-addr').addEventListener('keydown', (e) => { if (e.key === 'Enter') phoneConnect($('#ph-addr').value); });
-  function renderKnown() {
-    const box = $('#ph-known'), rows = P.st.known || [];
-    const online = new Set((P.st.devices || []).map((d) => d.serial));
-    const sig = JSON.stringify([rows, [...online]]);
-    if (box.dataset.sig === sig) return;
-    box.dataset.sig = sig;
-    box.innerHTML = rows.length ? `<div class="ph-form-h" style="margin-top:6px"><small>以前连过的</small></div>` + rows.map((k) => `<div class="known" data-addr="${esc(k.addr)}">
-      <span>${esc(k.name)}</span><small>${esc(k.addr)}</small>${online.has(k.addr) ? '<span class="tag live" style="flex:none">已连接</span>' : '<a data-k="go">连接</a>'}<a data-k="forget" title="从列表里删掉">忘记</a></div>`).join('') : '';
-    box.querySelectorAll('[data-k]').forEach((a) => a.onclick = async () => {
-      const addr = a.closest('[data-addr]').dataset.addr;
-      if (a.dataset.k === 'go') phoneConnect(addr); else { await api.phone_forget(addr); phoneRefresh(); }
-    });
-  }
-
   function renderIos() {
     const box = $('#ph-ios'), sig = String(P.st.iphone);
     if (box.dataset.sig === sig) return;
@@ -1386,7 +1413,7 @@
     phoneRefresh().then(() => {
       if (P.view !== 'phone') return;
       phonePoll();
-      if (P.tab === 'qr' && !P.qr && P.st && P.st.tools && !(P.st.devices || []).length) startQr();
+      if (P.tab === 'qr' && !P.qr && P.st && P.st.tools && !(P.st.devices || []).length && !(P.st.known || []).length) startQr();
       if (focus === 'text') { const t = $('#ph-text'); if (!$('#ph-send').hidden) { t.focus(); } } });
     syncHold();
   }
@@ -1432,7 +1459,7 @@
       clearTimeout(V.timer);
       if (P.open) {
         renderPhone(); phonePoll();
-        if (P.tab === 'qr' && !P.qr && P.st && P.st.tools && !(P.st.devices || []).length) startQr();
+        if (P.tab === 'qr' && !P.qr && P.st && P.st.tools && !(P.st.devices || []).length && !(P.st.known || []).length) startQr();
       }
     }
     $('#ph-scroll').scrollTop = 0;
